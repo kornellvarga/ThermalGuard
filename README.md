@@ -68,8 +68,9 @@ zones go dark while everything keeps running. The cover never takes the keyboard
   - **Leave everything on**: no glances while a video plays.
 - **Paused** while another app (a call) has the camera. **Locked** (Win+L) counts as away at once: sound and light off, Windows handles
   the screen, no camera; back on unlock.
-- **Dark room**, too dark to see a face: away only after 5 min without input. In the dark, with the screen
-  black, the camera cannot see you come back either; a touch does.
+- **Dark room**: a glance too dark to show a face counts as empty, as fast as a glance without one. At the
+  laptop the screen lights your face, so the camera sees you with the lights off; an empty dark room shows
+  nothing. With the screen black the camera cannot see you come back in the dark; a touch does.
 - **Hover card**: the Away line counts down to the next glance ("first glance in 7 s", "glancing now",
   "next glance in 10 s · saw you"), or says why it is paused or since when you are away.
 - **The picture never leaves memory**: no file, no window, no network. Glances and the watch run in their

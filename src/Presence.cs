@@ -157,11 +157,12 @@ namespace ThermalGuard
             lastSeen = code == Glance.Face ? "saw you" : code == Glance.Dark ? "too dark" : code == Glance.Busy ? "camera busy"
                      : code == Glance.Failed ? "glance failed" : "nobody";
             if (code == Glance.Face) { misses = 0; return null; }
-            // A dark room may hide a face: there it takes AwayDarkIdleSeconds without input as well.
-            bool miss = code == Glance.NoFace || (code == Glance.Dark && room.IdleSeconds >= s.AwayDarkIdleSeconds);
+            // Too dark counts as empty: at the laptop the screen lights your face, so a frame too dark to show one
+            // means nobody is sitting in front of it.
+            bool miss = code == Glance.NoFace || code == Glance.Dark;
             if (!miss) return code == Glance.Failed ? "away check: glance failed" : null;
             if (++misses < s.AwayMisses) return null;
-            return Leave(code == Glance.Dark ? "dark and idle" : "no face " + misses + "x", true);
+            return Leave((code == Glance.Dark ? "dark, no face " : "no face ") + misses + "x", true);
         }
 
         /// <summary>The return watch ended: 1 = your face (back at once), anything else = it stopped looking.</summary>

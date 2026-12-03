@@ -241,10 +241,13 @@ namespace ThermalGuard
             d = new Day(); d.R.Call = true; d.Pass(30 * 60, Glance.NoFace);
             Check("Camera in a call: no glances, nothing off", d.Events.Count == 0 && d.R.Looks == 0, d);
 
-            // H. Too dark to see: dark glances count only after 5 min without input.
-            d = new Day().Pass(10 * 60, Glance.Dark);
-            Check("Dark room: away after 5 min idle, not before", d.Events.Count == 1 && d.Events[0].Contains("dark")
-                && Near(d.Events[0], 5.03, 0.05), d);
+            // H. Too dark to show a face: the screen lights whoever sits at it, so dark = empty, as fast as no face.
+            d = new Day().Pass(5 * 60, Glance.Dark);
+            bool darkOff = d.R.ScreenIsOff && d.R.Mute && d.R.Lit == 0 && d.R.Watching;
+            d.Touch();
+            Check("Dark room: empty on the first dark glance, back on a touch", d.Events.Count == 2 && darkOff
+                && d.Events[0].Contains("away (dark, no face 1x)") && Near(d.Events[0], 0.2, 0.03)
+                && d.Events[1].Contains("back (input)"), d);
 
             // I. Back during a glance: its empty answer does not count.
             d = new Day().Pass(10, Glance.NoFace);   // the first glance has just started

@@ -37,7 +37,6 @@ namespace ThermalGuard
         public double AwayMisses = 1;             // glances in a row without a face = away
         public double AwayWatchMinutes = 30;      // once away, the camera watches for your return this long
         public VideoAway AwayVideo = VideoAway.Pause;
-        public double AwayDarkIdleSeconds = 300;  // too dark to see a face: away once idle this long
 
         // Glass lock: away this long, and coming back shows the glass with your PIN pad (needs a PIN set).
         public bool LockOn = true;
@@ -115,7 +114,6 @@ namespace ThermalGuard
             Num(v, "AwayIdleSeconds", ref AwayIdleSeconds, 5, 7200);
             Num(v, "AwayLookSeconds", ref AwayLookSeconds, 5, 600);
             Num(v, "AwayMisses", ref AwayMisses, 1, 10);
-            Num(v, "AwayDarkIdleSeconds", ref AwayDarkIdleSeconds, 10, 7200);
             Num(v, "AwayWatchMinutes", ref AwayWatchMinutes, 0, 1440);
             if (v.TryGetValue("GlassLock", out t)) LockOn = t.Trim().ToLowerInvariant() != "false";
             Num(v, "GlassLockAfterSeconds", ref LockAfterSeconds, 0, 86400);
@@ -179,12 +177,11 @@ namespace ThermalGuard
             b.AppendLine("# light off, screen black. Then the camera watches for your face for AwayWatchMinutes (camera light on);");
             b.AppendLine("# your face or any input brings everything back. A call using the camera pauses it; a playing video");
             b.AppendLine("# follows AwayVideo below.");
-            b.AppendLine("# In a room too dark to see a face it waits for AwayDarkIdleSeconds without input instead.");
+            b.AppendLine("# A frame too dark to show a face counts as empty: at the laptop the screen lights your face.");
             b.AppendLine("AwayCheck=" + (PresenceOn ? "true" : "false"));
             b.AppendLine("AwayIdleSeconds=" + AwayIdleSeconds.ToString(ci));
             b.AppendLine("AwayLookSeconds=" + AwayLookSeconds.ToString(ci));
             b.AppendLine("AwayMisses=" + AwayMisses.ToString(ci));
-            b.AppendLine("AwayDarkIdleSeconds=" + AwayDarkIdleSeconds.ToString(ci));
             b.AppendLine("AwayWatchMinutes=" + AwayWatchMinutes.ToString(ci));
             b.AppendLine("# A video playing when you leave: Pause (and play again when you are back), Muted (keeps playing, no");
             b.AppendLine("# sound), Sound (keeps playing with sound, screen still black), StayOn (nothing turns off while it plays).");

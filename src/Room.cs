@@ -110,13 +110,6 @@ namespace ThermalGuard
             if (p != null) p.Dispose();
         }
 
-        /// <summary>What was paused stays paused (after the glass lock: you press play when you want).</summary>
-        public void ForgetMedia()
-        {
-            WaitForPause();
-            try { System.IO.File.Delete(Settings.PausedMediaFile); } catch { }
-        }
-
         // Let the pause finish first (it notes what it paused); it takes well under a second.
         void WaitForPause()
         {

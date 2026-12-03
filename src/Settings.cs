@@ -192,7 +192,8 @@ namespace ThermalGuard
             b.AppendLine();
             b.AppendLine("# Glass lock: away (screen black) for GlassLockAfterSeconds, and your return brings up a blurred glass over");
             b.AppendLine("# every screen with your PIN pad instead of your desktop. Sound stays off and a paused video stays paused");
-            b.AppendLine("# until the PIN; then the sound comes back and the video waits for you. Needs a PIN: right-click the");
+            b.AppendLine("# until the PIN; then everything comes back and the video plays on. GlassLockAfterSeconds=0: the lock");
+            b.AppendLine("# arms the moment you are away. Needs a PIN: right-click the");
             b.AppendLine("# widget, Glass lock, Set PIN. Ctrl+Alt+Del while it is up locks Windows; unlocking Windows removes it.");
             b.AppendLine("GlassLock=" + (LockOn ? "true" : "false"));
             b.AppendLine("GlassLockAfterSeconds=" + LockAfterSeconds.ToString(ci));

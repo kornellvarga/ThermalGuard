@@ -88,13 +88,16 @@ zones go dark while everything keeps running. The cover never takes the keyboard
 
 ## Glass lock (right-click > Glass lock when I'm back; `GlassLock`, `GlassLockAfterSeconds`)
 
-Away for longer than the lock time (20 s by default; also 1, 5 or 15 min, any time in settings.ini, or Off),
+Away for longer than the lock time (20 s by default; also right away, 1, 5 or 15 min, any time in
+settings.ini, or Off),
 your return brings up **the glass** instead of your desktop: every screen as it was when you left, heavily
 blurred behind frosted glass, the time and date on each display, and on the main display a PIN pad of round
 glass keys. Type the PIN on the keyboard (digits, Backspace, Esc clears) or click the keys.
 
-- **Sound stays off and a paused video stays paused** while the glass is up. After the PIN the sound comes
-  back and the video waits for you to press play (after a long time away you would have missed the scene).
+- **The PIN is the gate to the usual return**: while the glass is up the sound stays off and a paused video
+  stays paused; after the PIN everything comes back as on any return, and the video plays on.
+- **Right away** (`GlassLockAfterSeconds=0`): the lock arms the moment you are away, so any return goes through
+  the PIN. A glance that misses you while you sit there then also means typing the PIN.
 - **Your own PIN, 4 to 8 digits**: right-click > Glass lock > Set PIN (it is set on the glass itself, typed
   twice). It is not your Windows PIN: Windows lets no app check that one. The digits are never stored, only a
   salted PBKDF2-SHA256 fingerprint sealed with Windows' DPAPI, so only your Windows account on this laptop can
@@ -110,7 +113,8 @@ glass keys. Type the PIN on the keyboard (digits, Backspace, Esc clears) or clic
 - **Lock now** (right-click > Glass lock) puts it up at once.
 - What it keeps of your screens: a 1/16-size blurred copy of each, in memory only, taken when the screens go
   black and dropped with the glass. Drawing the glass takes about 0.1-0.2 s per screen, off the UI thread.
-- Hover card: the Lock line says "after 20 s away", "arms in 12 s", "armed", or "set a PIN".
+- Hover card: the Lock line says "after 20 s away", "right away when you leave", "arms in 12 s", "armed", or
+  "set a PIN".
 
 ## How it talks to the laptop
 
@@ -148,8 +152,8 @@ Stop the running widget first (the exe is locked while it runs).
   light Turbo, GPU 88, GPU spike, pinned CPU in Performance and in Turbo, cooling back up, battery, asleep GPU)
   and the away check on a made-up room (15: walking away, seen coming back, watch running out, sitting still,
   already muted, the four video choices, no video with the sound choice, call, dark room, touched mid-glance,
-  locked, switched off) and the glass lock (7: back within 20 s, armed and unlocked with a video, seen after
-  3 min, dark again after a minute, Windows unlock, lock off or no PIN, lock now). Touches no hardware; exit
+  locked, switched off) and the glass lock (8: back within 20 s, armed and unlocked with a video, seen after
+  3 min, dark again after a minute, Windows unlock, lock off or no PIN, right away, lock now). Touches no hardware; exit
   code 0 = all passed.
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
   missing, 4 error. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`

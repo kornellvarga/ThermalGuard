@@ -77,8 +77,7 @@ namespace ThermalGuard
             public bool VideoPlaying { get { return Video && !VideoPaused; } }
             public void PauseMedia() { if (Video) VideoPaused = true; }
             public void ResumeMedia() { VideoPaused = false; }
-            public bool Pin, LockShown, Armed, Forgot;
-            public void ForgetMedia() { Forgot = true; }
+            public bool Pin, LockShown, Armed;
             public bool HasPin { get { return Pin; } }
             public void ArmLock() { Armed = true; }
             public void ShowLock() { LockShown = true; ScreenIsOff = false; }
@@ -92,10 +91,10 @@ namespace ThermalGuard
             public readonly List<string> Events = new List<string>();
             public double T;
 
-            public Day(bool on = true, VideoAway video = VideoAway.Pause, bool pin = false, bool lockOn = true)
+            public Day(bool on = true, VideoAway video = VideoAway.Pause, bool pin = false, bool lockOn = true, double lockAfter = 20)
             {
                 R.Pin = pin;
-                P = new Presence(new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn }, R);
+                P = new Presence(new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn, LockAfterSeconds = lockAfter }, R);
                 P.Step(0);
             }
 
@@ -270,7 +269,7 @@ namespace ThermalGuard
                 && !d.R.LockShown && !d.R.Armed && !d.R.ScreenIsOff && !d.R.Mute, d);
 
             // L2. Away a minute with a video: armed at 20 s; a touch brings the glass, sound and video stay off,
-            //     the keyboard light comes on; the PIN brings the sound back and the video waits.
+            //     the keyboard light comes on; the PIN is the gate: everything back, the video plays on.
             d = new Day(pin: true); d.R.Video = true; d.Pass(60, Glance.NoFace);
             bool armed = d.R.Armed && d.R.ScreenIsOff && !d.R.LockShown;
             d.Touch();
@@ -278,9 +277,9 @@ namespace ThermalGuard
             d.Pass(10, Glance.NoFace).Touch();
             bool stillGlass = d.R.LockShown && d.Events.Count == 3;
             d.Note(d.P.Unlocked("PIN"));
-            Check("Glass lock: armed at 20 s, glass on return, PIN brings sound back, video waits", armed && glass && stillGlass
+            Check("Glass lock: armed at 20 s, glass on return, the PIN brings everything back, video plays on", armed && glass && stillGlass
                 && d.Events[1].Contains("armed") && Near(d.Events[1], 0.53, 0.04) && d.Events[2].Contains("glass lock (input)")
-                && d.Events[3].Contains("unlocked (PIN)") && !d.R.LockShown && !d.R.Armed && !d.R.Mute && d.R.VideoPaused && d.R.Forgot
+                && d.Events[3].Contains("unlocked (PIN)") && d.Events[3].Contains("video playing again") && !d.R.LockShown && !d.R.Armed && !d.R.Mute && !d.R.VideoPaused
                 && d.R.Lit == 2 && !d.P.Away, d);
 
             // L3. Seen coming back after a long away: the glass, not the desktop.
@@ -306,6 +305,13 @@ namespace ThermalGuard
             var d2 = new Day().Pass(5 * 60, Glance.NoFace).Touch();
             Check("Glass lock off or no PIN: the usual return", !d.R.LockShown && !d.R.Armed && d.Events[1].Contains("back (input)")
                 && !d2.R.LockShown && !d2.R.Armed && d2.Events[1].Contains("back (input)"), d);
+
+            // L8. Right away (0 s): armed the moment you are away; the first touch brings the glass, not the desktop.
+            d = new Day(pin: true, lockAfter: 0).Pass(14, Glance.NoFace);
+            bool armedAtOnce = d.R.Armed && d.Events.Count == 2 && d.Events[1].Contains("right away") && Near(d.Events[1], 0.2, 0.03);
+            d.Touch();
+            Check("Glass lock right away: armed with the away, glass on the first touch", armedAtOnce && d.R.LockShown && d.R.Mute
+                && d.Events[2].Contains("glass lock (input)"), d);
 
             // L7. Lock now (even with the timed lock off): the glass at once, no camera; the face does not open it.
             d = new Day(pin: true, lockOn: false); d.Note(d.P.LockNow());

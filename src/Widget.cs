@@ -590,10 +590,10 @@ namespace ThermalGuard
             glassOff.Click += (o, e) => { s.LockOn = false; s.Save(); };
             glass.DropDownItems.Add(glassOff);
             var delays = new System.Collections.Generic.List<ToolStripMenuItem>();
-            foreach (double seconds in new[] { 20.0, 60, 300, 900 })
+            foreach (double seconds in new[] { 0.0, 20, 60, 300, 900 })
             {
                 double after = seconds;
-                var item = new ToolStripMenuItem("After " + Presence.Duration(after) + " away") { Tag = after };
+                var item = new ToolStripMenuItem(after <= 0 ? "Right away" : "After " + Presence.Duration(after) + " away") { Tag = after };
                 item.Click += (o, e) => { s.LockOn = true; s.LockAfterSeconds = after; s.Save(); if (!room.HasPin) Later(150, SetPin); };
                 delays.Add(item);
                 glass.DropDownItems.Add(item);

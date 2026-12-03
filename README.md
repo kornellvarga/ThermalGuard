@@ -86,6 +86,32 @@ zones go dark while everything keeps running. The cover never takes the keyboard
   The light bar and lid logo belong to Armoury Crate's lighting service, which keeps no state the widget
   could restore, so they are left alone.
 
+## Glass lock (right-click > Glass lock when I'm back; `GlassLock`, `GlassLockAfterSeconds`)
+
+Away for longer than the lock time (20 s by default; also 1, 5 or 15 min, any time in settings.ini, or Off),
+your return brings up **the glass** instead of your desktop: every screen as it was when you left, heavily
+blurred behind frosted glass, the time and date on each display, and on the main display a PIN pad of round
+glass keys. Type the PIN on the keyboard (digits, Backspace, Esc clears) or click the keys.
+
+- **Sound stays off and a paused video stays paused** while the glass is up. After the PIN the sound comes
+  back and the video waits for you to press play (after a long time away you would have missed the scene).
+- **Your own PIN, 4 to 8 digits**: right-click > Glass lock > Set PIN (it is set on the glass itself, typed
+  twice). It is not your Windows PIN: Windows lets no app check that one. The digits are never stored, only a
+  salted PBKDF2-SHA256 fingerprint sealed with Windows' DPAPI, so only your Windows account on this laptop can
+  read `%LOCALAPPDATA%\ThermalGuard\lock.dat`. Without a PIN the lock never appears.
+- **Armed** at the lock time while the screens are still black: from then on no key reaches your apps (a
+  low-level keyboard hook swallows every key), so the key that wakes the laptop never types into your work.
+- **Five wrong PINs** = 30 s wait. After three, the glass shows the way out: **Ctrl+Alt+Del**, then sign in
+  to Windows. Ctrl+Alt+Del is the one key no app can block; while the lock is armed, coming back from that
+  screen locks Windows itself, so Task Manager cannot be used to end the widget and skip the PIN. Signing in to
+  Windows removes the glass.
+- **Untouched for a minute** the glass goes black again and the camera watches again; your face or a touch
+  brings it back.
+- **Lock now** (right-click > Glass lock) puts it up at once.
+- What it keeps of your screens: a 1/16-size blurred copy of each, in memory only, taken when the screens go
+  black and dropped with the glass. Drawing the glass takes about 0.1-0.2 s per screen, off the UI thread.
+- Hover card: the Lock line says "after 20 s away", "arms in 12 s", "armed", or "set a PIN".
+
 ## How it talks to the laptop
 
 - Mode and CPU temperature and fans: the ASUS System Control Interface driver `\\.\ATKACPI`, the same calls
@@ -95,7 +121,9 @@ zones go dark while everything keeps running. The cover never takes the keyboard
   this model.
 - GPU temperature: D3DKMT adapter performance data, the way Task Manager reads it. It does not wake a sleeping
   GPU (nvidia-smi would).
-- Away check: a black topmost window on each screen that never takes focus; mute on the default playback device
+- Away check: a black topmost window on each screen that never takes focus (the same window turns into the
+  glass; layered, re-raised every second, `WH_KEYBOARD_LL` hook while armed, `OpenInputDesktop` to notice
+  Ctrl+Alt+Del, `LockWorkStation`); mute on the default playback device
   through Core Audio (`IAudioEndpointVolume`); keyboard light with HID feature report `5A BA C5 C4 <0-3>`
   to the ASUS keyboard (`VID_0B05&PID_19B6`), the level to restore read from the ASUS service's
   `HKLM\SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys`
@@ -120,11 +148,17 @@ Stop the running widget first (the exe is locked while it runs).
   light Turbo, GPU 88, GPU spike, pinned CPU in Performance and in Turbo, cooling back up, battery, asleep GPU)
   and the away check on a made-up room (15: walking away, seen coming back, watch running out, sitting still,
   already muted, the four video choices, no video with the sound choice, call, dark room, touched mid-glance,
-  locked, switched off). Touches no hardware; exit code 0 = all passed.
+  locked, switched off) and the glass lock (7: back within 20 s, armed and unlocked with a video, seen after
+  3 min, dark again after a minute, Windows unlock, lock off or no PIN, lock now). Touches no hardware; exit
+  code 0 = all passed.
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
   missing, 4 error. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`
   is gone (exit 0).
 - `bin\ThermalGuard.exe --snapshot out.png` draws the widget and its card in a few states to a PNG.
+- `bin\ThermalGuard.exe --glass out.png` draws the glass lock over the desktop wallpaper (not your screen):
+  the PIN pad, a wrong PIN, setting a PIN, and the other displays.
+- `--lock-demo` puts the real glass up on every screen with a test PIN (2580), only when `THERMALGUARD_FOLDER`
+  points at a test folder (never your own PIN); a stand-in text box records any key that gets past.
 
 ## Status / resume point
 
@@ -134,5 +168,7 @@ Stop the running widget first (the exe is locked while it runs).
 - Away check verified live (first version: two glances 20 s apart after 2 min): screen black, sound muted,
   keyboard light off; back on the first input; no Modern Standby entry in between. Glance and watch costs
   measured as above.
+- Glass lock verified live on both displays with the test PIN: black, then the glass, wrong PIN shown, right
+  PIN removes it, and not one key reached the app underneath.
 - Next: after a few heavy sessions, read the logs and tune the budget and limits (is 20 min of hot Turbo safe;
   is Performance sustainable under full load with the dead fan). The real fix is replacing the GPU fan.

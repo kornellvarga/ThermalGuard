@@ -39,11 +39,20 @@ namespace ThermalGuard
         public VideoAway AwayVideo = VideoAway.Pause;
         public double AwayDarkIdleSeconds = 300;  // too dark to see a face: away once idle this long
 
+        // Glass lock: away this long, and coming back shows the glass with your PIN pad (needs a PIN set).
+        public bool LockOn = true;
+        public double LockAfterSeconds = 20;
+
         public static string Folder
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ThermalGuard"); }
+            get
+            {
+                string test = Environment.GetEnvironmentVariable("THERMALGUARD_FOLDER");   // tests only (--lock-demo)
+                return string.IsNullOrEmpty(test) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ThermalGuard") : test;
+            }
         }
         public static string FilePath { get { return Path.Combine(Folder, "settings.ini"); } }
+        public static string PausedMediaFile { get { return Path.Combine(Folder, "paused-media.txt"); } }
 
         public DateTime LoadedStamp;
         public bool FirstRun;
@@ -108,6 +117,8 @@ namespace ThermalGuard
             Num(v, "AwayMisses", ref AwayMisses, 1, 10);
             Num(v, "AwayDarkIdleSeconds", ref AwayDarkIdleSeconds, 10, 7200);
             Num(v, "AwayWatchMinutes", ref AwayWatchMinutes, 0, 1440);
+            if (v.TryGetValue("GlassLock", out t)) LockOn = t.Trim().ToLowerInvariant() != "false";
+            Num(v, "GlassLockAfterSeconds", ref LockAfterSeconds, 0, 86400);
             VideoAway va;
             if (v.TryGetValue("AwayVideo", out t) && Enum.TryParse(t.Trim(), true, out va) && Enum.IsDefined(typeof(VideoAway), va)) AwayVideo = va;
             LoadedStamp = File.GetLastWriteTimeUtc(FilePath);
@@ -178,6 +189,13 @@ namespace ThermalGuard
             b.AppendLine("# A video playing when you leave: Pause (and play again when you are back), Muted (keeps playing, no");
             b.AppendLine("# sound), Sound (keeps playing with sound, screen still black), StayOn (nothing turns off while it plays).");
             b.AppendLine("AwayVideo=" + AwayVideo);
+            b.AppendLine();
+            b.AppendLine("# Glass lock: away (screen black) for GlassLockAfterSeconds, and your return brings up a blurred glass over");
+            b.AppendLine("# every screen with your PIN pad instead of your desktop. Sound stays off and a paused video stays paused");
+            b.AppendLine("# until the PIN; then the sound comes back and the video waits for you. Needs a PIN: right-click the");
+            b.AppendLine("# widget, Glass lock, Set PIN. Ctrl+Alt+Del while it is up locks Windows; unlocking Windows removes it.");
+            b.AppendLine("GlassLock=" + (LockOn ? "true" : "false"));
+            b.AppendLine("GlassLockAfterSeconds=" + LockAfterSeconds.ToString(ci));
             try
             {
                 Directory.CreateDirectory(Folder);

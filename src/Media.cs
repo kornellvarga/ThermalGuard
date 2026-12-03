@@ -14,7 +14,7 @@ namespace ThermalGuard
     /// </summary>
     static class Media
     {
-        static string FilePath { get { return Path.Combine(Settings.Folder, "paused-media.txt"); } }
+        static string FilePath { get { return Settings.PausedMediaFile; } }
 
         public static int Run(string verb)
         {

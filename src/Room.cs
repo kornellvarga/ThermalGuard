@@ -13,7 +13,7 @@ namespace ThermalGuard
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
         [DllImport("powrprof.dll")] static extern uint CallNtPowerInformation(int level, IntPtr inBuf, uint inLen, out uint outBuf, uint outLen);
 
-        readonly System.Collections.Generic.List<Form> covers = new System.Collections.Generic.List<Form>();
+        readonly Shades shades = new Shades();
         Process look, watch, pausing;
         DateTime lookStarted;
         readonly Settings s;
@@ -26,7 +26,8 @@ namespace ThermalGuard
             {
                 var i = new LASTINPUTINFO { cbSize = 8 };
                 if (!GetLastInputInfo(ref i)) return 0;
-                return unchecked((uint)Environment.TickCount - i.dwTime) / 1000.0;
+                double idle = unchecked((uint)Environment.TickCount - i.dwTime) / 1000.0;
+                return Math.Min(idle, shades.KeyIdleSeconds);   // keys the glass lock swallowed count as input too
             }
         }
 
@@ -104,10 +105,25 @@ namespace ThermalGuard
 
         public void ResumeMedia()
         {
-            // Let the pause finish first (it notes what it paused); it takes well under a second.
-            if (pausing != null) { try { pausing.WaitForExit(3000); } catch { } pausing.Dispose(); pausing = null; }
+            WaitForPause();
             var p = Helper("--media resume");
             if (p != null) p.Dispose();
+        }
+
+        /// <summary>What was paused stays paused (after the glass lock: you press play when you want).</summary>
+        public void ForgetMedia()
+        {
+            WaitForPause();
+            try { System.IO.File.Delete(Settings.PausedMediaFile); } catch { }
+        }
+
+        // Let the pause finish first (it notes what it paused); it takes well under a second.
+        void WaitForPause()
+        {
+            if (pausing == null) return;
+            try { pausing.WaitForExit(3000); } catch { }
+            pausing.Dispose();
+            pausing = null;
         }
 
         static Process Helper(string args)
@@ -150,52 +166,28 @@ namespace ThermalGuard
             return code;
         }
 
-        // A black cover on every screen, not a real power-off: on this laptop (Modern Standby) switching the
+        // Black windows over every screen, not a real power-off: on this laptop (Modern Standby) switching the
         // screen off (SC_MONITORPOWER) puts the whole machine into standby, which can pause running work.
-        // Black on the mini-LED panel lets its dimming zones go dark. Any input removes the cover.
+        // Black on the mini-LED panel lets its dimming zones go dark. With a glass lock PIN set, a tiny blurred
+        // copy of each screen is kept first (in memory only) for the glass.
         public void ScreenOff()
         {
-            ScreenOn();
-            foreach (var screen in Screen.AllScreens)
-            {
-                var cover = new Cover(screen.Bounds);
-                covers.Add(cover);
-                cover.Show();
-            }
-            if (covers.Count > 0) Cursor.Hide();
+            if (shades.InSetup) shades.Close();
+            if (!shades.Open && HasPin) try { shades.Capture(); } catch { }
+            shades.Black();
         }
 
-        public void ScreenOn()
-        {
-            if (covers.Count == 0) return;
-            foreach (var c in covers) { c.Close(); c.Dispose(); }
-            covers.Clear();
-            Cursor.Show();
-        }
+        public void ScreenOn() { shades.Close(); }
 
-        /// <summary>A black, topmost, never-focused window over one screen.</summary>
-        sealed class Cover : Form
-        {
-            public Cover(System.Drawing.Rectangle bounds)
-            {
-                FormBorderStyle = FormBorderStyle.None;
-                ShowInTaskbar = false;
-                StartPosition = FormStartPosition.Manual;
-                BackColor = System.Drawing.Color.Black;
-                Bounds = bounds;
-                TopMost = true;
-            }
-            protected override bool ShowWithoutActivation { get { return true; } }   // your window keeps the keyboard
-            protected override CreateParams CreateParams
-            {
-                get
-                {
-                    var p = base.CreateParams;
-                    p.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008;   // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-                    return p;
-                }
-            }
-        }
+        public bool HasPin { get { return LockPin.Exists; } }
+        public void ArmLock() { shades.Arm(); }
+        public void ShowLock() { shades.Glass(); }
+
+        /// <summary>The right PIN went in since the last call.</summary>
+        public bool CollectUnlock() { return shades.CollectUnlock(); }
+
+        /// <summary>Set or change the PIN on the glass. done gets a line for the log (null when cancelled).</summary>
+        public void SetupPin(Action<string> done) { if (!shades.Open) shades.Setup(done); }
 
         public bool Muted { get { return Audio.Muted(); } }
         public void SetMuted(bool muted) { Audio.SetMuted(muted); }

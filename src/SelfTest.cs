@@ -68,8 +68,8 @@ namespace ThermalGuard
             public bool Watching { get; set; }
             public void StartWatch() { Watching = true; }
             public void StopWatch() { Watching = false; }
-            public void ScreenOff() { ScreenIsOff = true; }
-            public void ScreenOn() { ScreenIsOff = false; }
+            public void ScreenOff() { ScreenIsOff = true; LockShown = false; }
+            public void ScreenOn() { ScreenIsOff = false; LockShown = false; Armed = false; }
             public bool Muted { get { return Mute; } }
             public void SetMuted(bool m) { Mute = m; }
             public int Backlight { get { return Stored; } }   // the ASUS service's level does not change when we switch it
@@ -77,6 +77,11 @@ namespace ThermalGuard
             public bool VideoPlaying { get { return Video && !VideoPaused; } }
             public void PauseMedia() { if (Video) VideoPaused = true; }
             public void ResumeMedia() { VideoPaused = false; }
+            public bool Pin, LockShown, Armed, Forgot;
+            public void ForgetMedia() { Forgot = true; }
+            public bool HasPin { get { return Pin; } }
+            public void ArmLock() { Armed = true; }
+            public void ShowLock() { LockShown = true; ScreenIsOff = false; }
         }
 
         /// <summary>A stretch of time at the laptop: nobody touches it, every glance finds the same thing.</summary>
@@ -87,9 +92,10 @@ namespace ThermalGuard
             public readonly List<string> Events = new List<string>();
             public double T;
 
-            public Day(bool on = true, VideoAway video = VideoAway.Pause)
+            public Day(bool on = true, VideoAway video = VideoAway.Pause, bool pin = false, bool lockOn = true)
             {
-                P = new Presence(new Settings { PresenceOn = on, AwayVideo = video }, R);
+                R.Pin = pin;
+                P = new Presence(new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn }, R);
                 P.Step(0);
             }
 
@@ -256,6 +262,59 @@ namespace ThermalGuard
             // K. Away check switched off: no glances.
             d = new Day(false).Pass(30 * 60, Glance.NoFace);
             Check("Away check off: no glances, nothing off", d.Events.Count == 0 && d.R.Looks == 0, d);
+
+            // Glass lock (a PIN set, lock after 20 s away). Away at 0.2 min as in A.
+            // L1. Back within 20 s: the usual return, no glass.
+            d = new Day(pin: true).Pass(14, Glance.NoFace).Pass(10, Glance.NoFace).Touch();
+            Check("Glass lock: back within 20 s, the usual return", d.Events.Count == 2 && d.Events[1].Contains("back (input)")
+                && !d.R.LockShown && !d.R.Armed && !d.R.ScreenIsOff && !d.R.Mute, d);
+
+            // L2. Away a minute with a video: armed at 20 s; a touch brings the glass, sound and video stay off,
+            //     the keyboard light comes on; the PIN brings the sound back and the video waits.
+            d = new Day(pin: true); d.R.Video = true; d.Pass(60, Glance.NoFace);
+            bool armed = d.R.Armed && d.R.ScreenIsOff && !d.R.LockShown;
+            d.Touch();
+            bool glass = d.R.LockShown && !d.R.ScreenIsOff && d.R.Mute && d.R.VideoPaused && d.R.Lit == 2 && !d.R.Watching;
+            d.Pass(10, Glance.NoFace).Touch();
+            bool stillGlass = d.R.LockShown && d.Events.Count == 3;
+            d.Note(d.P.Unlocked("PIN"));
+            Check("Glass lock: armed at 20 s, glass on return, PIN brings sound back, video waits", armed && glass && stillGlass
+                && d.Events[1].Contains("armed") && Near(d.Events[1], 0.53, 0.04) && d.Events[2].Contains("glass lock (input)")
+                && d.Events[3].Contains("unlocked (PIN)") && !d.R.LockShown && !d.R.Armed && !d.R.Mute && d.R.VideoPaused && d.R.Forgot
+                && d.R.Lit == 2 && !d.P.Away, d);
+
+            // L3. Seen coming back after a long away: the glass, not the desktop.
+            d = new Day(pin: true).Pass(3 * 60, Glance.NoFace).See();
+            Check("Glass lock: seen after 3 min, the glass shows", d.R.LockShown && d.R.Mute && d.Events.Count == 3
+                && d.Events[2].Contains("glass lock (seen)"), d);
+
+            // L4. The glass untouched for a minute: dark again and watching; a touch brings it back.
+            d = new Day(pin: true).Pass(60, Glance.NoFace).Touch().Pass(62, Glance.NoFace);
+            bool dark = d.R.ScreenIsOff && !d.R.LockShown && d.R.Watching && d.R.Lit == 0 && d.R.Armed;
+            d.Touch();
+            Check("Glass lock: untouched 1 min goes dark, a touch brings it back", dark && d.R.LockShown && d.Events.Count == 5
+                && d.Events[3].Contains("dark again") && d.Events[4].Contains("glass lock (input)"), d);
+
+            // L5. Windows locked and unlocked while the glass is up (Ctrl+Alt+Del): Windows checked you, the glass goes.
+            d = new Day(pin: true).Pass(60, Glance.NoFace).Touch();
+            d.Note(d.P.SetLocked(true)); d.Note(d.P.SetLocked(false));
+            Check("Glass lock: unlocking Windows removes it", !d.R.LockShown && !d.R.Mute && !d.P.Away
+                && d.Events[d.Events.Count - 1].Contains("unlocked (Windows unlocked)"), d);
+
+            // L6. Lock switched off, or no PIN: the usual return however long the away.
+            d = new Day(pin: true, lockOn: false).Pass(5 * 60, Glance.NoFace).Touch();
+            var d2 = new Day().Pass(5 * 60, Glance.NoFace).Touch();
+            Check("Glass lock off or no PIN: the usual return", !d.R.LockShown && !d.R.Armed && d.Events[1].Contains("back (input)")
+                && !d2.R.LockShown && !d2.R.Armed && d2.Events[1].Contains("back (input)"), d);
+
+            // L7. Lock now (even with the timed lock off): the glass at once, no camera; the face does not open it.
+            d = new Day(pin: true, lockOn: false); d.Note(d.P.LockNow());
+            bool now = d.R.LockShown && d.R.Mute && !d.R.Watching && d.R.Lit == 2;
+            d.Pass(62, Glance.NoFace).See().Touch();
+            bool needsPin = d.R.LockShown;
+            d.Note(d.P.Unlocked("PIN"));
+            Check("Lock now: glass at once; dark after a minute, face or touch never skips the PIN", now && needsPin
+                && !d.R.LockShown && !d.R.Mute && d.Events[d.Events.Count - 1].Contains("unlocked (PIN)"), d);
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

@@ -26,6 +26,15 @@ namespace ThermalGuard
                 Widget.Snapshot(args[1]);
                 return;
             }
+            if (args.Length == 2 && args[0] == "--glass")      // draws the glass lock over the wallpaper to PNGs; changes nothing
+            {
+                Shades.Preview(args[1]);
+                return;
+            }
+            if (args.Length >= 1 && args[0] == "--lock-demo")  // the glass on the real screens, with a test PIN in a test folder
+            {
+                Environment.Exit(Shades.Demo(args.Length == 2 && args[1] == "setup"));
+            }
             if (args.Length == 1 && args[0] == "--look")       // one webcam glance for the away check; answers by exit code
             {
                 Environment.Exit(LookOnce());
@@ -342,10 +351,11 @@ namespace ThermalGuard
                 if (glance.HasValue) Note(presence.Answer(glance.Value));
                 int? watched = room.CollectWatch();
                 if (watched.HasValue) Note(presence.Watched(watched.Value));
+                if (room.CollectUnlock()) Note(presence.Unlocked("PIN"));
                 Note(presence.Step(dt));
                 if (detail.Visible)
                 {
-                    string live = presence.Live();
+                    string live = presence.Live() + "|" + presence.LockLive();
                     if (live != shownLive) { shownLive = live; detail.Redraw(gov, s, presence, Bounds); }
                 }
             }
@@ -574,6 +584,48 @@ namespace ThermalGuard
             ((ToolStripDropDownMenu)video.DropDown).ShowImageMargin = false;
             ((ToolStripDropDownMenu)video.DropDown).ShowCheckMargin = true;
             video.DropDownOpening += (o, e) => { foreach (var v in videoItems) v.Item.Checked = s.AwayVideo == v.Mode; };
+            // Glass lock: off, or after how long away; the PIN; lock now.
+            var glass = new ToolStripMenuItem("Glass lock when I'm back");
+            var glassOff = new ToolStripMenuItem("Off");
+            glassOff.Click += (o, e) => { s.LockOn = false; s.Save(); };
+            glass.DropDownItems.Add(glassOff);
+            var delays = new System.Collections.Generic.List<ToolStripMenuItem>();
+            foreach (double seconds in new[] { 20.0, 60, 300, 900 })
+            {
+                double after = seconds;
+                var item = new ToolStripMenuItem("After " + Presence.Duration(after) + " away") { Tag = after };
+                item.Click += (o, e) => { s.LockOn = true; s.LockAfterSeconds = after; s.Save(); if (!room.HasPin) Later(150, SetPin); };
+                delays.Add(item);
+                glass.DropDownItems.Add(item);
+            }
+            var custom = new ToolStripMenuItem { Enabled = false };   // a time set in settings.ini
+            glass.DropDownItems.Add(custom);
+            glass.DropDownItems.Add(new ToolStripSeparator());
+            var setPin = new ToolStripMenuItem("Set PIN…");
+            setPin.Click += (o, e) => Later(150, SetPin);
+            var lockNow = new ToolStripMenuItem("Lock now");
+            lockNow.Click += (o, e) => Later(200, () => Note(presence.LockNow()));
+            glass.DropDownItems.Add(setPin);
+            glass.DropDownItems.Add(lockNow);
+            glass.DropDown.Renderer = m.Renderer;
+            ((ToolStripDropDownMenu)glass.DropDown).ShowImageMargin = false;
+            ((ToolStripDropDownMenu)glass.DropDown).ShowCheckMargin = true;
+            glass.DropDownOpening += (o, e) =>
+            {
+                bool known = false;
+                glassOff.Checked = !s.LockOn;
+                foreach (var item in delays)
+                {
+                    item.Checked = s.LockOn && (double)item.Tag == s.LockAfterSeconds;
+                    item.Enabled = s.PresenceOn;
+                    known |= (double)item.Tag == s.LockAfterSeconds;
+                }
+                custom.Visible = !known;
+                custom.Checked = s.LockOn;
+                custom.Text = "After " + Presence.Duration(s.LockAfterSeconds) + " away (settings)";
+                setPin.Text = room.HasPin ? "Change PIN…" : "Set PIN…";
+                lockNow.Enabled = room.HasPin;
+            };
             upTurbo.Click += (o, e) => SetMax(Level.Turbo);
             upPerf.Click += (o, e) => SetMax(Level.Performance);
             silent.Click += (o, e) => SetMax(Level.Silent);
@@ -582,7 +634,7 @@ namespace ThermalGuard
             away.Click += (o, e) => { s.PresenceOn = !s.PresenceOn; s.Save(); Step(); };
             m.Items.Add(upTurbo); m.Items.Add(upPerf); m.Items.Add(silent);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(away); m.Items.Add(video); m.Items.Add(onTop); m.Items.Add(start);
+            m.Items.Add(away); m.Items.Add(video); m.Items.Add(glass); m.Items.Add(onTop); m.Items.Add(start);
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Open log folder", null, (o, e) => { Directory.CreateDirectory(Log.Folder); Process.Start("explorer.exe", "\"" + Log.Folder + "\""); });
             m.Items.Add("Edit rules…", null, (o, e) => Process.Start("notepad.exe", "\"" + Settings.FilePath + "\""));
@@ -599,6 +651,16 @@ namespace ThermalGuard
                 video.Enabled = s.PresenceOn;
             };
             return m;
+        }
+
+        void SetPin() { room.SetupPin(line => Note(line)); }
+
+        /// <summary>Runs a moment later, once the menu is gone from the screen (the glass copies the screen).</summary>
+        static void Later(int ms, Action a)
+        {
+            var t = new System.Windows.Forms.Timer { Interval = ms };
+            t.Tick += (o, e) => { t.Stop(); t.Dispose(); try { a(); } catch (Exception x) { Program.Crash(x); } };
+            t.Start();
         }
 
         void SetMax(Level l)
@@ -635,7 +697,7 @@ namespace ThermalGuard
     /// <summary>The hover card with the numbers behind the widget.</summary>
     sealed class DetailCard : LayeredForm
     {
-        public const float W = 262, H = 158;
+        public const float W = 262, H = 176;
         readonly Font label = new Font(Look.FontName, 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         readonly Font value = new Font(Look.FontName, 16f, FontStyle.Bold, GraphicsUnit.Pixel);
         readonly Font small = new Font(Look.FontName, 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -712,8 +774,10 @@ namespace ThermalGuard
                 {
                     gr.DrawString("Away", label, dim, 14, 120);
                     gr.DrawString(p.Live(), small, text, new RectangleF(52, 120, W - 62, 16), sf);
+                    gr.DrawString("Lock", label, dim, 14, 138);
+                    gr.DrawString(p.LockLive(), small, text, new RectangleF(52, 138, W - 62, 16), sf);
                     string last = g.LastSwitchTime.ToString("HH:mm") + "  " + g.LastSwitch;
-                    gr.DrawString(last, small, dim, new RectangleF(14, 138, W - 24, 16), sf);
+                    gr.DrawString(last, small, dim, new RectangleF(14, 156, W - 24, 16), sf);
                 }
             }
         }

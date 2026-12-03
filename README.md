@@ -127,10 +127,12 @@ request needs the key in `%LOCALAPPDATA%\ThermalGuard\door.key` (made on first s
   show (`on`, `black`, `glass`, `locked`), sound, away, true away, whether the PIN is needed, the next step.
 - `POST /ceiling?to=turbo|performance|silent`, the same as the right-click choice.
 - `POST /mute?on=1|0`: only the sound; the glass and its PIN stay as they are.
+- A request the widget cannot start within 2 s (it is busy) answers 503 and is dropped, never run late.
 - `POST /trueaway?on=1|0`: **true away**. Everything turns off as when you leave, the sound is muted whatever the
   video choice, the glass lock is armed (with a PIN), the camera neither glances nor watches, and Windows is kept
   awake so your work goes on. A touch still brings the glass up. It ends on any return (the PIN, Windows unlocked,
-  or a touch when no PIN is set). Switched off from the phone, the camera checks come back and the PIN stays
+  or a touch when no PIN is set), whether the away check is on or off; while Windows is locked it mutes the sound and
+  turns the keyboard light off, and the camera never glances. Switched off from the phone, the camera checks come back and the PIN stays
   needed: the phone can lock more, never less.
 
 ## How it talks to the laptop
@@ -170,9 +172,10 @@ Stop the running widget first (the exe is locked while it runs).
   and the away check on a made-up room (15: walking away, seen coming back, watch running out, sitting still,
   already muted, the four video choices, no video with the sound choice, call, dark room, touched mid-glance,
   locked, switched off) and the glass lock (8: back within 20 s, armed and unlocked with a video, seen after
-  3 min, dark again after a minute, Windows unlock, lock off or no PIN, right away, lock now), true away (7: from
+  3 min, dark again after a minute, Windows unlock, lock off or no PIN, right away, lock now), true away (10: from
   present, no camera while on, the PIN ends it, switched off from the phone, off while the glass is up, no PIN,
-  away check off) and the phone's door (key, requests, junk). Touches no hardware; exit
+  away check off, and while Windows is locked with the away check off, switched on, or on) and the phone's door
+  (key, requests, junk; a request not started in time is dropped). Touches no hardware; exit
   code 0 = all passed.
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
   missing, 4 error. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`
@@ -193,5 +196,7 @@ Stop the running widget first (the exe is locked while it runs).
   measured as above.
 - Glass lock verified live on both displays with the test PIN: black, then the glass, wrong PIN shown, right
   PIN removes it, and not one key reached the app underneath.
+- True away and the phone's door (3 Dec): self-tested (44 checks); the door verified live with requests that change
+  nothing (status, the same ceiling, the same mute, true away off when off), and the phone's host reads it.
 - Next: after a few heavy sessions, read the logs and tune the budget and limits (is 20 min of hot Turbo safe;
   is Performance sustainable under full load with the dead fan). The real fix is replacing the GPU fan.

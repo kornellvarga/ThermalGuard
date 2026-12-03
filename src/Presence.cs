@@ -103,6 +103,7 @@ namespace ThermalGuard
                 }
                 return input ? Return("input") : armed;
             }
+            if (TrueAway) return null;   // never a glance in true away
             if (idle < s.AwayIdleSeconds) { misses = 0; sinceLook = Never; paused = lastSeen = null; return null; }
 
             sinceLook += dt;
@@ -187,6 +188,7 @@ namespace ThermalGuard
         {
             locked = on;
             if (!on && (Glass || pinNeeded)) return Unlocked("Windows unlocked");   // Windows checked who you are
+            if (!on && TrueAway) return Back("unlocked");   // a return ends true away, whatever the away check says
             if (!s.PresenceOn) return null;
             if (on && !Away) return Leave("locked", false);
             if (!on && Away) return Back("unlocked");
@@ -221,7 +223,13 @@ namespace ThermalGuard
             }
             TrueAway = true;
             try { room.KeepAwake(true); } catch { }
-            if (locked) return "true away (" + why + "): camera checks off, Windows is locked";
+            if (locked)
+            {
+                // Windows' own lock is the gate and Windows turns the screen off; sound and light go off as when leaving.
+                string off = Away ? "" : Leave(why, false, false, true);
+                int j = off.IndexOf("): ");
+                return "true away (" + why + "): " + (j >= 0 ? off.Substring(j + 3) + ", " : "") + "camera checks off, Windows is locked";
+            }
             string what;
             if (!Away)
             {

@@ -89,13 +89,15 @@ namespace ThermalGuard
         {
             public readonly FakeRoom R = new FakeRoom();
             public readonly Presence P;
+            public readonly Settings S;
             public readonly List<string> Events = new List<string>();
             public double T;
 
             public Day(bool on = true, VideoAway video = VideoAway.Pause, bool pin = false, bool lockOn = true, double lockAfter = 20)
             {
                 R.Pin = pin;
-                P = new Presence(new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn, LockAfterSeconds = lockAfter }, R);
+                S = new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn, LockAfterSeconds = lockAfter };
+                P = new Presence(S, R);
                 P.Step(0);
             }
 
@@ -401,6 +403,25 @@ namespace ThermalGuard
             // T7. The away check switched off does not undo it.
             d = new Day(on: false); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(60, Glance.Face);
             Check("True away with the away check off stays on", d.P.TrueAway && d.R.ScreenIsOff && d.R.Mute && d.P.Away, d);
+
+            // T8. Windows locked with the away check off: true away mutes; unlocking Windows ends it, no glances after.
+            d = new Day(on: false, pin: true); d.Note(d.P.SetLocked(true)); d.Note(d.P.SetTrueAway(true, "phone"));
+            bool mutedLocked = d.R.Mute && d.R.Lit == 0 && d.R.Awake;
+            d.Pass(60, Glance.NoFace); d.Note(d.P.SetLocked(false)); d.Pass(5 * 60, Glance.NoFace);
+            Check("True away while locked, away check off: muted; Windows unlock ends it, no glances", mutedLocked
+                && !d.P.TrueAway && !d.R.Awake && !d.R.Mute && d.R.Lit == 2 && d.R.Looks == 0 && !d.P.Away, d);
+
+            // T9. The same, with the away check switched on while locked: the unlock still ends it.
+            d = new Day(on: false, pin: true); d.Note(d.P.SetLocked(true)); d.Note(d.P.SetTrueAway(true, "phone"));
+            d.S.PresenceOn = true; d.Pass(60, Glance.NoFace); d.Note(d.P.SetLocked(false)); d.Touch();
+            Check("True away while locked, away check switched on: Windows unlock ends it", !d.P.TrueAway && !d.R.Awake
+                && !d.R.Mute && !d.P.Away, d);
+
+            // T10. Away check on, locked, then true away: the unlock ends it and everything comes back.
+            d = new Day(pin: true); d.Note(d.P.SetLocked(true)); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(60, Glance.NoFace);
+            d.Note(d.P.SetLocked(false));
+            Check("True away while locked, away check on: Windows unlock ends it", !d.P.TrueAway && !d.R.Awake && !d.R.Mute
+                && d.R.Lit == 2 && !d.P.Away && d.R.Looks == 0, d);
 
             // The door: the phone's way in (through host.py). A door on a free port with a stand-in widget behind it.
             {

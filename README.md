@@ -117,6 +117,22 @@ glass keys. Type the PIN on the keyboard (digits, Backspace, Esc clears) or clic
 - Hover card: the Lock line says "after 20 s away", "right away when you leave", "arms in 12 s", "armed", or
   "set a PIN".
 
+## The phone (`DoorPort`, 8296 by default; 0 = closed)
+
+A phone app can see the laptop's state and change a few things through a small door on **127.0.0.1 only** (never
+the network). The phone reaches it through its own host program on this PC, which passes requests on; every
+request needs the key in `%LOCALAPPDATA%\ThermalGuard\door.key` (made on first start) in an `X-Door-Key` header.
+
+- `GET /status`: mode, the highest mode Auto may use, CPU and GPU temperatures, GPU fan, battery, what the screens
+  show (`on`, `black`, `glass`, `locked`), sound, away, true away, whether the PIN is needed, the next step.
+- `POST /ceiling?to=turbo|performance|silent`, the same as the right-click choice.
+- `POST /mute?on=1|0`: only the sound; the glass and its PIN stay as they are.
+- `POST /trueaway?on=1|0`: **true away**. Everything turns off as when you leave, the sound is muted whatever the
+  video choice, the glass lock is armed (with a PIN), the camera neither glances nor watches, and Windows is kept
+  awake so your work goes on. A touch still brings the glass up. It ends on any return (the PIN, Windows unlocked,
+  or a touch when no PIN is set). Switched off from the phone, the camera checks come back and the PIN stays
+  needed: the phone can lock more, never less.
+
 ## How it talks to the laptop
 
 - Mode and CPU temperature and fans: the ASUS System Control Interface driver `\\.\ATKACPI`, the same calls
@@ -154,7 +170,9 @@ Stop the running widget first (the exe is locked while it runs).
   and the away check on a made-up room (15: walking away, seen coming back, watch running out, sitting still,
   already muted, the four video choices, no video with the sound choice, call, dark room, touched mid-glance,
   locked, switched off) and the glass lock (8: back within 20 s, armed and unlocked with a video, seen after
-  3 min, dark again after a minute, Windows unlock, lock off or no PIN, right away, lock now). Touches no hardware; exit
+  3 min, dark again after a minute, Windows unlock, lock off or no PIN, right away, lock now), true away (7: from
+  present, no camera while on, the PIN ends it, switched off from the phone, off while the glass is up, no PIN,
+  away check off) and the phone's door (key, requests, junk). Touches no hardware; exit
   code 0 = all passed.
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
   missing, 4 error. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`

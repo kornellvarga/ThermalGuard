@@ -16,6 +16,7 @@ namespace ThermalGuard
         public int X = int.MinValue, Y = int.MinValue;
         public bool TopMost = true;
         public Level Ceiling = Level.Turbo;
+        public double DoorPort = 8296;            // the phone's way in, on 127.0.0.1 only; 0 = closed
 
         // Turbo budget: Turbo may run hot this long in one go, then Performance until the budget has recovered.
         public double BudgetMinutes = 20;
@@ -115,6 +116,7 @@ namespace ThermalGuard
             Num(v, "AwayLookSeconds", ref AwayLookSeconds, 5, 600);
             Num(v, "AwayMisses", ref AwayMisses, 1, 10);
             Num(v, "AwayWatchMinutes", ref AwayWatchMinutes, 0, 1440);
+            Num(v, "DoorPort", ref DoorPort, 0, 65535);
             if (v.TryGetValue("GlassLock", out t)) LockOn = t.Trim().ToLowerInvariant() != "false";
             Num(v, "GlassLockAfterSeconds", ref LockAfterSeconds, 0, 86400);
             VideoAway va;
@@ -148,6 +150,8 @@ namespace ThermalGuard
             b.AppendLine("TopMost=" + (TopMost ? "true" : "false"));
             b.AppendLine("# Highest mode Auto may use: Turbo, Performance or Silent (Fn+F5 also sets this)");
             b.AppendLine("Max=" + Levels.Name(Ceiling));
+            b.AppendLine("# The phone's way in (the Bead): a port on 127.0.0.1 only, key in door.key beside this file; 0 = closed.");
+            b.AppendLine("DoorPort=" + DoorPort.ToString(ci));
             b.AppendLine();
             b.AppendLine("# Turbo budget: Turbo may run hot (CPU >= HotCpu or GPU >= HotGpu) for this many minutes in a row,");
             b.AppendLine("# then Performance until the budget is back under TurboResumeShare. Outside Turbo it recovers");

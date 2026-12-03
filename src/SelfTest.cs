@@ -117,6 +117,34 @@ namespace ThermalGuard
             public string Story() { return Events.Count == 0 ? "   (nothing happened, " + R.Looks + " glances)" : "   " + string.Join("\r\n   ", Events) + "\r\n   (" + R.Looks + " glances)"; }
         }
 
+        static void Check(string name, bool ok, string story)
+        {
+            if (!ok) failed++;
+            report.AppendLine((ok ? "PASS  " : "FAIL  ") + name);
+            report.AppendLine(story);
+        }
+
+        /// <summary>One raw request to a door on this machine; the whole answer, or "" when the door hung up.</summary>
+        static string Ask(int port, string request)
+        {
+            try
+            {
+                using (var c = new System.Net.Sockets.TcpClient())
+                {
+                    c.Connect(System.Net.IPAddress.Loopback, port);
+                    c.ReceiveTimeout = 3000;
+                    var n = c.GetStream();
+                    byte[] b = Encoding.ASCII.GetBytes(request);
+                    n.Write(b, 0, b.Length);
+                    var got = new MemoryStream();
+                    var buf = new byte[4096];
+                    for (int k; (k = n.Read(buf, 0, buf.Length)) > 0; ) got.Write(buf, 0, k);
+                    return Encoding.UTF8.GetString(got.ToArray());
+                }
+            }
+            catch (Exception) { return ""; }
+        }
+
         static void Check(string name, bool ok, Day d)
         {
             if (!ok) failed++;
@@ -373,6 +401,39 @@ namespace ThermalGuard
             // T7. The away check switched off does not undo it.
             d = new Day(on: false); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(60, Glance.Face);
             Check("True away with the away check off stays on", d.P.TrueAway && d.R.ScreenIsOff && d.R.Mute && d.P.Away, d);
+
+            // The door: the phone's way in (through host.py). A door on a free port with a stand-in widget behind it.
+            {
+                int calls = 0;
+                using (var door = new Door(0, "k3y", (meth, where, q) =>
+                {
+                    calls++;
+                    if (where == "/status") return new DoorReply(200, "{\"ok\":true}");
+                    if (where == "/ceiling") return new DoorReply(Door.Param(q, "to") == "turbo" ? 200 : 400, "{\"to\":\"" + Door.Param(q, "to") + "\"}");
+                    return new DoorReply(404, "{\"error\":\"not found\"}");
+                }))
+                {
+                    string noKey = Ask(door.Port, "GET /status HTTP/1.1\r\nHost: x\r\n\r\n");
+                    string wrongKey = Ask(door.Port, "GET /status HTTP/1.1\r\nX-Door-Key: nope\r\n\r\n");
+                    int before = calls;
+                    string ok = Ask(door.Port, "GET /status HTTP/1.1\r\nX-Door-Key: k3y\r\n\r\n");
+                    string bad = Ask(door.Port, "POST /ceiling?to=nonsense HTTP/1.1\r\nX-Door-Key: k3y\r\nContent-Length: 0\r\n\r\n");
+                    string good = Ask(door.Port, "POST /ceiling?a=1&to=turbo HTTP/1.1\r\nx-door-key: k3y\r\n\r\n");
+                    string huge = Ask(door.Port, "GET /" + new string('x', 9000) + " HTTP/1.1\r\nX-Door-Key: k3y\r\n\r\n");
+                    string other = Ask(door.Port, "GET /x HTTP/1.1\r\nX-Door-Key: k3y\r\n\r\n");
+                    string again = Ask(door.Port, "GET /status HTTP/1.1\r\nX-Door-Key: k3y\r\n\r\n");
+                    var story = new StringBuilder();
+                    foreach (var ans in new[] { noKey, wrongKey, ok, bad, good, huge, other, again })
+                        story.AppendLine("   " + (ans.Length == 0 ? "(hung up)" : ans.Split('\r')[0] + " ... " + ans.Substring(ans.LastIndexOf('\n') + 1)));
+                    Check("Door: needs its key, passes requests on, refuses junk, keeps serving",
+                        noKey.StartsWith("HTTP/1.1 401") && wrongKey.StartsWith("HTTP/1.1 401") && before == 0
+                        && ok.StartsWith("HTTP/1.1 200") && ok.EndsWith("{\"ok\":true}") && ok.Contains("Content-Type: application/json")
+                        && bad.StartsWith("HTTP/1.1 400") && good.StartsWith("HTTP/1.1 200") && good.EndsWith("{\"to\":\"turbo\"}")
+                        && huge.StartsWith("HTTP/1.1 400") && other.StartsWith("HTTP/1.1 404") && again.StartsWith("HTTP/1.1 200")
+                        && calls == 5 && Door.Json(new SortedDictionary<string, object> { { "a", "x\"y" }, { "b", 3 }, { "c", true } }) == "{\"a\":\"x\\\"y\",\"b\":3,\"c\":true}",
+                        story.ToString().TrimEnd());
+                }
+            }
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

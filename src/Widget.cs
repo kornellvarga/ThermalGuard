@@ -246,6 +246,7 @@ namespace ThermalGuard
         string shownLive;
         readonly Room room;
         readonly Presence presence;
+        Door door;
         readonly DetailCard detail = new DetailCard();
         readonly ContextMenuStrip menu;
         readonly Font numFont = new Font(Look.FontName, 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -327,6 +328,96 @@ namespace ThermalGuard
             presenceTimer.Start();
             SystemEvents.PowerModeChanged += OnPowerChanged;
             SystemEvents.SessionSwitch += OnSessionSwitch;
+            if (s.DoorPort > 0)
+                try { door = new Door((int)s.DoorPort, Door.LoadKey(Settings.Folder), OnDoor); }
+                catch (Exception ex) { Log.Event(gov, "phone door not open: " + ex.Message); }
+        }
+
+        // The phone (through its PC host) asks or tells something. Runs on the door's thread: the work is done on
+        // this window's thread, like a click, and the answer waits for it at most 2 seconds.
+        DoorReply OnDoor(string method, string path, string query)
+        {
+            var box = new DoorReply[] { DoorReply.Error(503, "busy") };
+            if (!IsHandleCreated || IsDisposed) return box[0];
+            using (var done = new ManualResetEventSlim())
+            {
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        try { box[0] = DoorWork(method, path, query); }
+                        catch (Exception x) { box[0] = DoorReply.Error(500, x.GetType().Name); }
+                        finally { try { done.Set(); } catch (ObjectDisposedException) { } }
+                    }));
+                }
+                catch (InvalidOperationException) { return box[0]; }
+                return done.Wait(2000) ? box[0] : DoorReply.Error(503, "busy");
+            }
+        }
+
+        DoorReply DoorWork(string method, string path, string query)
+        {
+            if (path == "/status")
+                return method == "GET" ? new DoorReply(200, StatusJson()) : DoorReply.Error(405, "GET only");
+            if (path != "/ceiling" && path != "/mute" && path != "/trueaway") return DoorReply.Error(404, "not found");
+            if (method != "POST") return DoorReply.Error(405, "POST only");
+            if (path == "/ceiling")
+            {
+                string to = Door.Param(query, "to");
+                Level l;
+                if (to == "turbo") l = Level.Turbo;
+                else if (to == "performance") l = Level.Performance;
+                else if (to == "silent") l = Level.Silent;
+                else return DoorReply.Error(400, "to must be turbo, performance or silent");
+                if (l != s.Ceiling)
+                {
+                    SetMax(l);
+                    Note("phone: " + (l == Level.Silent ? "Silent only" : "Auto, up to " + Levels.Name(l)));
+                }
+            }
+            else
+            {
+                string on = Door.Param(query, "on");
+                if (on != "1" && on != "0") return DoorReply.Error(400, "on must be 1 or 0");
+                if (path == "/mute")
+                {
+                    // Only the sound: whatever the phone does, the glass and its PIN stay as they are.
+                    bool want = on == "1";
+                    if (room.Muted != want) { room.SetMuted(want); Note("phone: sound " + (want ? "off" : "on")); }
+                }
+                else
+                {
+                    string why = Door.Param(query, "why");
+                    if (why == null || why.Length == 0 || why.Length > 20 || !System.Text.RegularExpressions.Regex.IsMatch(why, "^[a-z ]+$")) why = "phone";
+                    Note(presence.SetTrueAway(on == "1", why));
+                }
+            }
+            return new DoorReply(200, StatusJson());
+        }
+
+        string StatusJson()
+        {
+            bool muted = false, pin = false;
+            try { muted = room.Muted; } catch { }
+            try { pin = room.HasPin; } catch { }
+            return Door.Json(new System.Collections.Generic.Dictionary<string, object>
+            {
+                { "v", 1 },
+                { "mode", Levels.Name(gov.Current) },
+                { "ceiling", Levels.Name(s.Ceiling).ToLowerInvariant() },
+                { "cpu", gov.Cpu },
+                { "gpu", gov.Gpu > 0 ? (int)Math.Round(gov.Gpu) : -1 },
+                { "gpuFan", gov.FanGpu },
+                { "battery", gov.OnBattery },
+                { "screen", presence.Screen },
+                { "muted", muted },
+                { "away", presence.Away },
+                { "trueAway", presence.TrueAway },
+                { "armed", presence.Armed },
+                { "pin", pin },
+                { "awaySince", presence.Away ? presence.AwaySince.ToString("HH:mm") : "" },
+                { "note", gov.Error.Length > 0 ? gov.Error : DetailCard.NextLine(gov, s) },
+            });
         }
 
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
@@ -690,6 +781,7 @@ namespace ThermalGuard
             SystemEvents.PowerModeChanged -= OnPowerChanged;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             asus.Dispose();
+            if (door != null) door.Dispose();
             base.OnFormClosed(e);
         }
     }
@@ -703,6 +795,18 @@ namespace ThermalGuard
         readonly Font small = new Font(Look.FontName, 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
 
         public DetailCard() : base(true) { TopMost = true; }
+
+        /// <summary>What the governor does next, in a few words (the hover card and the phone show it).</summary>
+        public static string NextLine(Governor g, Settings s)
+        {
+            if (g.Current < g.Top && g.Top == Level.Turbo && g.Current == Level.Performance && g.TurboWaitMinutes > 0)
+                return "Turbo again in about " + Math.Max(1, Math.Ceiling(g.TurboWaitMinutes)) + " min";
+            if (g.Current < g.Top) return "Steps up after a calm minute";
+            if (g.Current == Level.Turbo)
+                return "Leaves Turbo at GPU " + s.StepDownGpu.ToString("0") + "° or after " + s.BudgetMinutes.ToString("0") + " hot min";
+            if (g.Current == Level.Performance) return "Steps down at GPU " + s.StepDownGpu.ToString("0") + "°";
+            return "Holding Silent";
+        }
 
         public void Redraw(Governor g, Settings s, Presence p, Rectangle anchor)
         {
@@ -759,13 +863,7 @@ namespace ThermalGuard
                 // What happens next, or what is wrong
                 string next; Brush nb = text;
                 if (g.Error.Length > 0) { next = g.Error; nb = new SolidBrush(Look.Warn); }
-                else if (g.Current < g.Top && g.Top == Level.Turbo && g.Current == Level.Performance && g.TurboWaitMinutes > 0)
-                    next = "Turbo again in about " + Math.Max(1, Math.Ceiling(g.TurboWaitMinutes)) + " min";
-                else if (g.Current < g.Top) next = "Steps up after a calm minute";
-                else if (g.Current == Level.Turbo)
-                    next = "Leaves Turbo at GPU " + s.StepDownGpu.ToString("0") + "° or after " + s.BudgetMinutes.ToString("0") + " hot min";
-                else if (g.Current == Level.Performance) next = "Steps down at GPU " + s.StepDownGpu.ToString("0") + "°";
-                else next = "Holding Silent";
+                else next = NextLine(g, s);
                 gr.DrawString(next, small, nb, 14, 102);
                 if (nb != text) nb.Dispose();
 

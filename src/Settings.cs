@@ -1,0 +1,154 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+
+namespace ThermalGuard
+{
+    /// <summary>Widget state and the switching rules, kept in %LOCALAPPDATA%\ThermalGuard\settings.ini.</summary>
+    sealed class Settings
+    {
+        // Widget
+        public int X = int.MinValue, Y = int.MinValue;
+        public bool TopMost = true;
+        public Level Ceiling = Level.Turbo;
+
+        // Turbo budget: Turbo may run hot this long in one go, then Performance until the budget has recovered.
+        public double BudgetMinutes = 20;
+        public double BudgetResumeShare = 0.25;
+        public double BudgetRecoverySpeed = 2;
+        public double HotCpu = 93, HotGpu = 80;
+
+        // Temperature limits
+        public double StepDownGpu = 86;      // 30 s average: one mode down
+        public double EmergencyGpu = 90;     // 8 s average: Silent at once
+        public double StepDownCpu = 99;      // 60 s average, outside Turbo: one mode down
+        public double CalmCpu = 95, CalmGpu = 80, CalmSeconds = 60;
+        public double StepUpDelaySeconds = 120;
+
+        public static string Folder
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ThermalGuard"); }
+        }
+        public static string FilePath { get { return Path.Combine(Folder, "settings.ini"); } }
+
+        public DateTime LoadedStamp;
+        public bool FirstRun;
+
+        public static Settings Load(bool createIfMissing)
+        {
+            var s = new Settings();
+            try
+            {
+                if (!File.Exists(FilePath))
+                {
+                    if (!createIfMissing) return s;
+                    s.FirstRun = true;
+                    s.Save();
+                    return s;
+                }
+                s.Read();
+            }
+            catch { }
+            return s;
+        }
+
+        public bool ReloadIfChanged()
+        {
+            try
+            {
+                if (!File.Exists(FilePath) || File.GetLastWriteTimeUtc(FilePath) == LoadedStamp) return false;
+                Read();
+                return true;
+            }
+            catch { return false; }
+        }
+
+        void Read()
+        {
+            var v = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in File.ReadAllLines(FilePath))
+            {
+                string line = raw.Trim();
+                if (line.Length == 0 || line[0] == '#' || line[0] == ';') continue;
+                int eq = line.IndexOf('=');
+                if (eq > 0) v[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
+            }
+            Int(v, "X", ref X); Int(v, "Y", ref Y);
+            string t;
+            if (v.TryGetValue("TopMost", out t)) TopMost = t.Trim().ToLowerInvariant() != "false";
+            Level l;
+            if (v.TryGetValue("Max", out t) && Levels.TryParse(t, out l)) Ceiling = l;
+            Num(v, "TurboBudgetMinutes", ref BudgetMinutes, 1, 240);
+            Num(v, "TurboResumeShare", ref BudgetResumeShare, 0, 1);
+            Num(v, "BudgetRecoverySpeed", ref BudgetRecoverySpeed, 0.1, 20);
+            Num(v, "HotCpu", ref HotCpu, 40, 110); Num(v, "HotGpu", ref HotGpu, 40, 110);
+            Num(v, "StepDownGpu", ref StepDownGpu, 40, 110);
+            Num(v, "EmergencyGpu", ref EmergencyGpu, 40, 110);
+            Num(v, "StepDownCpu", ref StepDownCpu, 40, 110);
+            Num(v, "CalmCpu", ref CalmCpu, 30, 110); Num(v, "CalmGpu", ref CalmGpu, 30, 110);
+            Num(v, "CalmSeconds", ref CalmSeconds, 5, 3600);
+            Num(v, "StepUpDelaySeconds", ref StepUpDelaySeconds, 0, 3600);
+            LoadedStamp = File.GetLastWriteTimeUtc(FilePath);
+        }
+
+        static void Int(Dictionary<string, string> v, string key, ref int field)
+        {
+            string t; int n;
+            if (v.TryGetValue(key, out t) && int.TryParse(t, NumberStyles.Integer, CultureInfo.InvariantCulture, out n)) field = n;
+        }
+
+        static void Num(Dictionary<string, string> v, string key, ref double field, double min, double max)
+        {
+            string t; double n;
+            if (v.TryGetValue(key, out t) && double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out n))
+                field = Math.Max(min, Math.Min(max, n));
+        }
+
+        public void Save()
+        {
+            var ci = CultureInfo.InvariantCulture;
+            var b = new StringBuilder();
+            b.AppendLine("# Thermal Guard settings. Save this file and the widget picks the change up within 2 seconds.");
+            b.AppendLine("# Temperatures are in degrees C.");
+            b.AppendLine();
+            b.AppendLine("# Widget");
+            b.AppendLine("X=" + X.ToString(ci));
+            b.AppendLine("Y=" + Y.ToString(ci));
+            b.AppendLine("TopMost=" + (TopMost ? "true" : "false"));
+            b.AppendLine("# Highest mode Auto may use: Turbo, Performance or Silent (Fn+F5 also sets this)");
+            b.AppendLine("Max=" + Levels.Name(Ceiling));
+            b.AppendLine();
+            b.AppendLine("# Turbo budget: Turbo may run hot (CPU >= HotCpu or GPU >= HotGpu) for this many minutes in a row,");
+            b.AppendLine("# then Performance until the budget is back under TurboResumeShare. Outside Turbo it recovers");
+            b.AppendLine("# BudgetRecoverySpeed times faster than it fills. The crashes so far came after 55 and 110 min of Turbo.");
+            b.AppendLine("TurboBudgetMinutes=" + BudgetMinutes.ToString(ci));
+            b.AppendLine("TurboResumeShare=" + BudgetResumeShare.ToString(ci));
+            b.AppendLine("BudgetRecoverySpeed=" + BudgetRecoverySpeed.ToString(ci));
+            b.AppendLine("HotCpu=" + HotCpu.ToString(ci));
+            b.AppendLine("HotGpu=" + HotGpu.ToString(ci));
+            b.AppendLine();
+            b.AppendLine("# Limits. GPU 30 s average >= StepDownGpu: one mode down. GPU 8 s average >= EmergencyGpu: Silent at once.");
+            b.AppendLine("# CPU 60 s average >= StepDownCpu outside Turbo: one mode down (in Turbo this CPU sits near 100 by design;");
+            b.AppendLine("# the Turbo budget covers it there).");
+            b.AppendLine("StepDownGpu=" + StepDownGpu.ToString(ci));
+            b.AppendLine("EmergencyGpu=" + EmergencyGpu.ToString(ci));
+            b.AppendLine("StepDownCpu=" + StepDownCpu.ToString(ci));
+            b.AppendLine();
+            b.AppendLine("# Back up one mode when CPU <= CalmCpu and GPU <= CalmGpu for CalmSeconds,");
+            b.AppendLine("# and at least StepUpDelaySeconds after the last step down.");
+            b.AppendLine("CalmCpu=" + CalmCpu.ToString(ci));
+            b.AppendLine("CalmGpu=" + CalmGpu.ToString(ci));
+            b.AppendLine("CalmSeconds=" + CalmSeconds.ToString(ci));
+            b.AppendLine("StepUpDelaySeconds=" + StepUpDelaySeconds.ToString(ci));
+            try
+            {
+                Directory.CreateDirectory(Folder);
+                File.WriteAllText(FilePath, b.ToString(), new UTF8Encoding(false));
+                LoadedStamp = File.GetLastWriteTimeUtc(FilePath);
+            }
+            catch { }
+        }
+    }
+}

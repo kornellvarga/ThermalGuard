@@ -55,6 +55,58 @@ namespace ThermalGuard
             public string Story() { return Switches.Count == 0 ? "   (no switches)" : "   " + string.Join("\r\n   ", Switches); }
         }
 
+        /// <summary>A pretend laptop for the away check.</summary>
+        sealed class FakeRoom : IRoom
+        {
+            public double Idle;
+            public bool Video, Call, Pending, ScreenIsOff, Mute;
+            public int Looks, Stored = 2, Lit = 2;
+            public double IdleSeconds { get { return Idle; } }
+            public bool DisplayWanted { get { return Video; } }
+            public bool CameraInUse { get { return Call; } }
+            public bool Looking { get { return Pending; } }
+            public void StartLook() { Pending = true; Looks++; }
+            public void ScreenOff() { ScreenIsOff = true; }
+            public void ScreenOn() { ScreenIsOff = false; }
+            public bool Muted { get { return Mute; } }
+            public void SetMuted(bool m) { Mute = m; }
+            public int Backlight { get { return Stored; } }   // the ASUS service's level does not change when we switch it
+            public void SetBacklight(int level) { Lit = level; }
+        }
+
+        /// <summary>A stretch of time at the laptop: nobody touches it, every glance finds the same thing.</summary>
+        sealed class Day
+        {
+            public readonly FakeRoom R = new FakeRoom();
+            public readonly Presence P;
+            public readonly List<string> Events = new List<string>();
+            public double T;
+
+            public Day(bool on = true) { P = new Presence(new Settings { PresenceOn = on }, R); P.Step(0); }
+
+            public Day Pass(double seconds, int sees)
+            {
+                for (double t = 0; t < seconds; t += 2)
+                {
+                    R.Idle += 2; T += 2;
+                    if (R.Pending) { R.Pending = false; Note(P.Answer(sees)); }   // a glance takes about 2 s
+                    Note(P.Step(2));
+                }
+                return this;
+            }
+
+            public Day Touch() { R.Idle = 0; Note(P.Step(0)); return this; }
+            public void Note(string e) { if (e != null) Events.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0,6:0.0} min  {1}", T / 60, e)); }
+            public string Story() { return Events.Count == 0 ? "   (nothing happened, " + R.Looks + " glances)" : "   " + string.Join("\r\n   ", Events) + "\r\n   (" + R.Looks + " glances)"; }
+        }
+
+        static void Check(string name, bool ok, Day d)
+        {
+            if (!ok) failed++;
+            report.AppendLine((ok ? "PASS  " : "FAIL  ") + name);
+            report.AppendLine(d.Story());
+        }
+
         static readonly StringBuilder report = new StringBuilder();
         static int failed;
 
@@ -113,6 +165,58 @@ namespace ThermalGuard
             r = new Run(Level.Silent).Hold(5 * 60, 80, 0);
             Check("Asleep GPU: climbs Silent → Performance → Turbo", r.Switches.Count == 2
                 && r.Switches[1].Contains("Performance → Turbo"), r);
+
+            // Away check.
+            // A. Walks away: two empty glances (idle 2:00 and 2:20), then sound, keyboard light and screen off;
+            //    the first touch puts sound and light back.
+            var d = new Day().Pass(5 * 60, Glance.NoFace);
+            bool off = d.R.ScreenIsOff && d.R.Mute && d.R.Lit == 0;
+            d.Touch();
+            Check("Away: all off after two empty glances, back on the first touch", d.Events.Count == 2 && off
+                && d.Events[0].Contains("away (no face 2x)") && Near(d.Events[0], 2.4, 0.1)
+                && d.Events[1].Contains("back (input)") && !d.R.Mute && d.R.Lit == 2 && !d.R.ScreenIsOff, d);
+
+            // B. Sitting still (reading, watching), face seen: nothing turns off.
+            d = new Day().Pass(30 * 60, Glance.Face);
+            Check("Face seen for 30 min: nothing turns off", d.Events.Count == 0 && d.R.Looks > 50 && !d.R.Mute, d);
+
+            // C. Sound was already muted: it stays muted after coming back.
+            d = new Day(); d.R.Mute = true; d.Pass(5 * 60, Glance.NoFace).Touch();
+            Check("Muted before: stays muted after coming back", d.Events.Count == 2 && d.R.Mute
+                && !d.Events[1].Contains("sound"), d);
+
+            // D. A video keeps the screen on: no glances at all.
+            d = new Day(); d.R.Video = true; d.Pass(30 * 60, Glance.NoFace);
+            Check("Video playing: no glances, nothing off", d.Events.Count == 0 && d.R.Looks == 0, d);
+
+            // E. Another app (a call) has the camera: no glances.
+            d = new Day(); d.R.Call = true; d.Pass(30 * 60, Glance.NoFace);
+            Check("Camera in a call: no glances, nothing off", d.Events.Count == 0 && d.R.Looks == 0, d);
+
+            // F. Too dark to see: dark glances count only after 5 min without input, so away after the second one (5:22).
+            d = new Day().Pass(10 * 60, Glance.Dark);
+            Check("Dark room: away after 5 min idle and two dark glances, not before", d.Events.Count == 1
+                && d.Events[0].Contains("dark") && Near(d.Events[0], 5.4, 0.1), d);
+
+            // G. One empty glance, then a face again: stays.
+            d = new Day().Pass(122, Glance.NoFace).Pass(10 * 60, Glance.Face);
+            Check("One empty glance then a face: nothing off", d.Events.Count == 0, d);
+
+            // H. Back during a glance: its empty answer does not count.
+            d = new Day().Pass(140, Glance.NoFace);
+            d.R.Idle = 0; d.Note(d.P.Step(0)); d.R.Pending = false; d.Note(d.P.Answer(Glance.NoFace));
+            d.Pass(100, Glance.NoFace);
+            Check("Touched while a glance ran: no false away", d.Events.Count == 0, d);
+
+            // I. Windows locked: sound and light off at once (Windows handles the screen), back on unlock.
+            d = new Day(); d.Note(d.P.SetLocked(true)); bool lockedOff = d.R.Mute && d.R.Lit == 0 && !d.R.ScreenIsOff;
+            d.Pass(10 * 60, Glance.NoFace); d.Note(d.P.SetLocked(false));
+            Check("Locked: sound and light off, back on unlock, no glances", lockedOff && d.Events.Count == 2
+                && d.Events[1].Contains("back (unlocked)") && !d.R.Mute && d.R.Lit == 2 && d.R.Looks == 0, d);
+
+            // J. Away check switched off: no glances.
+            d = new Day(false).Pass(30 * 60, Glance.NoFace);
+            Check("Away check off: no glances, nothing off", d.Events.Count == 0 && d.R.Looks == 0, d);
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

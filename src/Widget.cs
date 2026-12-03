@@ -26,6 +26,10 @@ namespace ThermalGuard
                 Widget.Snapshot(args[1]);
                 return;
             }
+            if (args.Length == 1 && args[0] == "--look")       // one webcam glance for the away check; answers by exit code
+            {
+                Environment.Exit(LookOnce());
+            }
             bool created;
             using (var single = new Mutex(true, @"Local\ThermalGuard.Widget", out created))
             {
@@ -36,6 +40,14 @@ namespace ThermalGuard
                 AppDomain.CurrentDomain.UnhandledException += (o, e) => Crash(e.ExceptionObject as Exception);
                 Application.Run(new Widget());
             }
+        }
+
+        // Kept apart so the widget itself never loads the camera code; only the short --look process does.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static int LookOnce()
+        {
+            try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+            return Glance.Run(false);
         }
 
         public static void Crash(Exception e)
@@ -199,6 +211,9 @@ namespace ThermalGuard
         readonly Asus asus = new Asus();
         readonly Governor gov;
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 2000 };
+        readonly System.Windows.Forms.Timer awayTimer = new System.Windows.Forms.Timer { Interval = 250 };   // only while away: quick return
+        readonly Room room;
+        readonly Presence presence;
         readonly DetailCard detail = new DetailCard();
         readonly ContextMenuStrip menu;
         readonly Font numFont = new Font(Look.FontName, 14.5f, FontStyle.Bold, GraphicsUnit.Pixel);
@@ -217,16 +232,19 @@ namespace ThermalGuard
             var w = new Widget(false);
             w.gov.Tick(2, OnBattery());
             var frames = new System.Collections.Generic.List<Bitmap>();
-            frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s)));
+            w.presence.Status = "on, you're here";
+            frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s, w.presence)));
             w.hovered = true;
             frames.Add(w.Frame(W, H, w.Draw));
             w.hovered = false;
             w.gov.Pretend(Level.Turbo, 12 * 60);
             frames.Add(w.Frame(W, H, w.Draw));
-            frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s)));
+            w.presence.Status = "idle 2:20, no face 1 of 2";
+            frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s, w.presence)));
             w.gov.Pretend(Level.Performance, 17 * 60);
             frames.Add(w.Frame(W, H, w.Draw));
-            frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s)));
+            w.presence.Status = "paused: video on screen";
+            frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s, w.presence)));
             int pad = w.Px(20), gap = w.Px(10), bw = 0, bh = pad;
             foreach (var f in frames) { bw = Math.Max(bw, f.Width); bh += f.Height + gap; }
             bw += 2 * pad; bh += pad - gap;
@@ -248,6 +266,8 @@ namespace ThermalGuard
             s = Settings.Load(live);
             asus.ReadOnly = !live;
             gov = new Governor(s, asus);
+            room = new Room();
+            presence = new Presence(s, room);
             if (live) Log.Prune();
 
             bool battery = OnBattery();
@@ -274,8 +294,19 @@ namespace ThermalGuard
             if (s.FirstRun) try { Autostart = true; } catch (Exception ex) { Program.Crash(ex); }
             timer.Tick += (o, e) => Step();
             timer.Start();
+            awayTimer.Tick += (o, e) => { Note(presence.Step(0)); if (!presence.Away) awayTimer.Stop(); };
             SystemEvents.PowerModeChanged += OnPowerChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
         }
+
+        void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            bool? locked = e.Reason == SessionSwitchReason.SessionLock ? true : e.Reason == SessionSwitchReason.SessionUnlock ? false : (bool?)null;
+            if (!locked.HasValue || !IsHandleCreated) return;
+            BeginInvoke((Action)(() => Note(presence.SetLocked(locked.Value))));   // system events can arrive on another thread
+        }
+
+        void Note(string what) { if (what != null) Log.Event(gov, what); }
 
         protected override void OnShown(EventArgs e)
         {
@@ -327,6 +358,10 @@ namespace ThermalGuard
                 gov.Tick(dt, battery);
                 if (now >= reassertA) { reassertA = DateTime.MaxValue; gov.Reassert(); }
                 if (now >= reassertB) { reassertB = DateTime.MaxValue; gov.Reassert(); }
+                int? glance = room.Collect();
+                if (glance.HasValue) Note(presence.Answer(glance.Value));
+                Note(presence.Step(dt));
+                if (presence.Away) awayTimer.Start();
                 Log.Row(gov);
                 Render();
                 if (++ticks == 15 || ticks % 300 == 0) Trim();   // 30 s after start, then every 10 min
@@ -337,7 +372,7 @@ namespace ThermalGuard
         void Render()
         {
             Present(W, H, Left, Top, Draw);
-            if (detail.Visible) detail.Redraw(gov, s, Bounds);
+            if (detail.Visible) detail.Redraw(gov, s, presence, Bounds);
         }
 
         void Draw(Graphics g)
@@ -415,7 +450,7 @@ namespace ThermalGuard
             base.OnMouseEnter(e);
             hovered = true;
             Render();
-            detail.Redraw(gov, s, Bounds);
+            detail.Redraw(gov, s, presence, Bounds);
             if (!detail.Visible) detail.Show();
         }
 
@@ -480,14 +515,16 @@ namespace ThermalGuard
             var silent = new ToolStripMenuItem("Silent only");
             var onTop = new ToolStripMenuItem("Always on top");
             var start = new ToolStripMenuItem("Start with Windows");
+            var away = new ToolStripMenuItem("Away check (screen, sound, light off)");
             upTurbo.Click += (o, e) => SetMax(Level.Turbo);
             upPerf.Click += (o, e) => SetMax(Level.Performance);
             silent.Click += (o, e) => SetMax(Level.Silent);
             onTop.Click += (o, e) => { s.TopMost = !s.TopMost; TopMost = s.TopMost; s.Save(); };
             start.Click += (o, e) => { try { Autostart = !Autostart; } catch (Exception x) { Program.Crash(x); } };
+            away.Click += (o, e) => { s.PresenceOn = !s.PresenceOn; s.Save(); Step(); };
             m.Items.Add(upTurbo); m.Items.Add(upPerf); m.Items.Add(silent);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(onTop); m.Items.Add(start);
+            m.Items.Add(away); m.Items.Add(onTop); m.Items.Add(start);
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Open log folder", null, (o, e) => { Directory.CreateDirectory(Log.Folder); Process.Start("explorer.exe", "\"" + Log.Folder + "\""); });
             m.Items.Add("Edit rules…", null, (o, e) => Process.Start("notepad.exe", "\"" + Settings.FilePath + "\""));
@@ -500,6 +537,7 @@ namespace ThermalGuard
                 silent.Checked = s.Ceiling == Level.Silent;
                 onTop.Checked = s.TopMost;
                 start.Checked = Autostart;
+                away.Checked = s.PresenceOn;
             };
             return m;
         }
@@ -518,6 +556,8 @@ namespace ThermalGuard
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             timer.Stop();
+            awayTimer.Stop();
+            Note(presence.Release());
             if (e.CloseReason == CloseReason.UserClosing && asus.SetLevel(Level.Silent)) Log.Event(gov, "closed, Silent");
             s.Save();
             detail.Close();
@@ -527,6 +567,7 @@ namespace ThermalGuard
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             SystemEvents.PowerModeChanged -= OnPowerChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
             asus.Dispose();
             base.OnFormClosed(e);
         }
@@ -535,23 +576,23 @@ namespace ThermalGuard
     /// <summary>The hover card with the numbers behind the widget.</summary>
     sealed class DetailCard : LayeredForm
     {
-        public const float W = 262, H = 140;
+        public const float W = 262, H = 158;
         readonly Font label = new Font(Look.FontName, 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         readonly Font value = new Font(Look.FontName, 16f, FontStyle.Bold, GraphicsUnit.Pixel);
         readonly Font small = new Font(Look.FontName, 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
 
         public DetailCard() : base(true) { TopMost = true; }
 
-        public void Redraw(Governor g, Settings s, Rectangle anchor)
+        public void Redraw(Governor g, Settings s, Presence p, Rectangle anchor)
         {
             Rectangle wa = Screen.FromRectangle(anchor).WorkingArea;
             int w = Px(W), h = Px(H), gap = Px(8);
             int x = Math.Max(wa.Left, Math.Min(anchor.Left, wa.Right - w));
             int y = anchor.Top - h - gap >= wa.Top ? anchor.Top - h - gap : anchor.Bottom + gap;
-            Present(W, H, x, y, gr => DrawFor(gr, g, s));
+            Present(W, H, x, y, gr => DrawFor(gr, g, s, p));
         }
 
-        public void DrawFor(Graphics gr, Governor g, Settings s)
+        public void DrawFor(Graphics gr, Governor g, Settings s, Presence p)
         {
             Look.Card(gr, W, H, false);
             using (var dim = new SolidBrush(Look.Dim))
@@ -607,10 +648,14 @@ namespace ThermalGuard
                 gr.DrawString(next, small, nb, 14, 102);
                 if (nb != text) nb.Dispose();
 
-                // Last switch
-                string last = g.LastSwitchTime.ToString("HH:mm") + "  " + g.LastSwitch;
+                // Away check, then the last switch
                 using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                    gr.DrawString(last, small, dim, new RectangleF(14, 120, W - 24, 16), sf);
+                {
+                    gr.DrawString("Away check", label, dim, 14, 120);
+                    gr.DrawString(p.Status, small, text, new RectangleF(84, 120, W - 94, 16), sf);
+                    string last = g.LastSwitchTime.ToString("HH:mm") + "  " + g.LastSwitch;
+                    gr.DrawString(last, small, dim, new RectangleF(14, 138, W - 24, 16), sf);
+                }
             }
         }
 

@@ -27,6 +27,13 @@ namespace ThermalGuard
         public double CalmCpu = 95, CalmGpu = 80, CalmSeconds = 60;
         public double StepUpDelaySeconds = 120;
 
+        // Away detection: screen, sound and keyboard light off while nobody is at the laptop.
+        public bool PresenceOn = true;
+        public double AwayIdleSeconds = 120;      // no input this long before the first glance
+        public double AwayLookSeconds = 20;       // then a glance this often
+        public double AwayMisses = 2;             // glances in a row without a face = away
+        public double AwayDarkIdleSeconds = 300;  // too dark to see a face: away once idle this long
+
         public static string Folder
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ThermalGuard"); }
@@ -90,6 +97,11 @@ namespace ThermalGuard
             Num(v, "CalmCpu", ref CalmCpu, 30, 110); Num(v, "CalmGpu", ref CalmGpu, 30, 110);
             Num(v, "CalmSeconds", ref CalmSeconds, 5, 3600);
             Num(v, "StepUpDelaySeconds", ref StepUpDelaySeconds, 0, 3600);
+            if (v.TryGetValue("AwayCheck", out t)) PresenceOn = t.Trim().ToLowerInvariant() != "false";
+            Num(v, "AwayIdleSeconds", ref AwayIdleSeconds, 10, 7200);
+            Num(v, "AwayLookSeconds", ref AwayLookSeconds, 5, 600);
+            Num(v, "AwayMisses", ref AwayMisses, 1, 10);
+            Num(v, "AwayDarkIdleSeconds", ref AwayDarkIdleSeconds, 10, 7200);
             LoadedStamp = File.GetLastWriteTimeUtc(FilePath);
         }
 
@@ -142,6 +154,16 @@ namespace ThermalGuard
             b.AppendLine("CalmGpu=" + CalmGpu.ToString(ci));
             b.AppendLine("CalmSeconds=" + CalmSeconds.ToString(ci));
             b.AppendLine("StepUpDelaySeconds=" + StepUpDelaySeconds.ToString(ci));
+            b.AppendLine();
+            b.AppendLine("# Away check: after AwayIdleSeconds without keyboard or mouse input, one webcam glance every AwayLookSeconds");
+            b.AppendLine("# (the picture is never saved or sent). AwayMisses glances in a row without a face: sound muted, keyboard");
+            b.AppendLine("# light off, screen off. Any input brings them back. A playing video or a call using the camera pauses it.");
+            b.AppendLine("# In a room too dark to see a face it waits for AwayDarkIdleSeconds without input instead.");
+            b.AppendLine("AwayCheck=" + (PresenceOn ? "true" : "false"));
+            b.AppendLine("AwayIdleSeconds=" + AwayIdleSeconds.ToString(ci));
+            b.AppendLine("AwayLookSeconds=" + AwayLookSeconds.ToString(ci));
+            b.AppendLine("AwayMisses=" + AwayMisses.ToString(ci));
+            b.AppendLine("AwayDarkIdleSeconds=" + AwayDarkIdleSeconds.ToString(ci));
             try
             {
                 Directory.CreateDirectory(Folder);

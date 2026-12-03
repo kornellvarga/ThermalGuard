@@ -24,6 +24,7 @@ namespace ThermalGuard
         bool HasPin { get; }             // a glass lock PIN is set
         void ArmLock();                  // from now on keys never reach your apps: only the PIN brings the desktop back
         void ShowLock();                 // the glass with the PIN pad over every screen
+        void KeepAwake(bool on);         // true away: Windows must not sleep while nobody touches the PC
     }
 
     /// <summary>
@@ -37,6 +38,9 @@ namespace ThermalGuard
     /// instead: the PIN is the gate to the usual return. Sound stays off and a paused video stays paused until the
     /// PIN; then everything comes back and the video plays on. LockAfterSeconds 0 = the lock arms the moment you
     /// are away. Untouched for a minute, the glass goes dark again and the camera watches again.
+    /// True away (from the phone): the same as leaving, plus the glass lock armed (with a PIN), no glances and no
+    /// camera watch, and the PC kept awake and working. Any return ends it; the phone can switch it off, which
+    /// brings the camera checks back but never the desktop: the PIN gate stays.
     /// </summary>
     sealed class Presence
     {
@@ -47,6 +51,10 @@ namespace ThermalGuard
 
         public bool Away { get; private set; }
         public bool Glass { get; private set; }   // the glass and its PIN pad are on screen
+        public bool TrueAway { get; private set; }   // the phone said you are away: no camera, PC kept awake
+        public bool Armed { get { return pinNeeded; } }   // only the PIN (or Windows' own unlock) opens the desktop
+        /// <summary>What the screens show: "on", "black", "glass" or "locked" (Windows' lock screen).</summary>
+        public string Screen { get { return locked ? "locked" : Glass ? "glass" : Away && weBlacked ? "black" : "on"; } }
         public DateTime AwaySince { get; private set; }
         int misses;
         string paused, lastSeen;            // why the last due glance was skipped; what the last glance found
@@ -83,7 +91,7 @@ namespace ThermalGuard
                 return Math.Min(idle, glassFor) >= GlassDarkSeconds ? Dark() : null;
             }
             if (pinNeeded) return input ? ShowGlass("input") : null;   // armed: only the PIN brings the desktop back
-            if (!s.PresenceOn) return Away ? Back("away check turned off") : null;
+            if (!s.PresenceOn && !TrueAway) return Away ? Back("away check turned off") : null;
             if (Away)
             {
                 string armed = null;
@@ -152,7 +160,7 @@ namespace ThermalGuard
         /// <summary>A glance finished (Glance exit codes). Returns a line for the log when something changed.</summary>
         public string Answer(int code)
         {
-            if (!s.PresenceOn || locked || Away) return null;
+            if (!s.PresenceOn || locked || Away || TrueAway) return null;
             if (room.IdleSeconds < s.AwayIdleSeconds) { misses = 0; return null; }   // came back during the glance
             lastSeen = code == Glance.Face ? "saw you" : code == Glance.Dark ? "too dark" : code == Glance.Busy ? "camera busy"
                      : code == Glance.Failed ? "glance failed" : "nobody";
@@ -168,7 +176,7 @@ namespace ThermalGuard
         /// <summary>The return watch ended: 1 = your face (back at once), anything else = it stopped looking.</summary>
         public string Watched(int code)
         {
-            if (!Away || Glass || locked || code != Glance.Face) return null;
+            if (!Away || Glass || locked || TrueAway || code != Glance.Face) return null;
             string e = Return("seen");
             sinceLook = 0;   // still no input: the next glance comes one interval later, not at once
             return e;
@@ -196,6 +204,47 @@ namespace ThermalGuard
             return ShowGlass("lock now");
         }
 
+        /// <summary>
+        /// True away on or off (from the phone). On: everything off as when you leave, sound muted whatever the video
+        /// choice, the glass lock armed when a PIN is set, no camera, the PC kept awake. Off: the camera checks come
+        /// back; the glass and the PIN gate stay as they are. Returns the log line, or null when nothing changed.
+        /// </summary>
+        public string SetTrueAway(bool on, string why)
+        {
+            if (on == TrueAway) return null;
+            if (!on)
+            {
+                TrueAway = false;
+                try { room.KeepAwake(false); } catch { }
+                if (Away && weBlacked && !Glass && !locked) try { room.StartWatch(); } catch { }
+                return "true away off (" + why + "): camera checks on" + (pinNeeded ? ", the PIN still opens the PC" : "");
+            }
+            TrueAway = true;
+            try { room.KeepAwake(true); } catch { }
+            if (locked) return "true away (" + why + "): camera checks off, Windows is locked";
+            string what;
+            if (!Away)
+            {
+                string left = Leave(why, true, false, true);
+                int i = left.IndexOf("): ");
+                what = i >= 0 ? left.Substring(i + 3) : "";
+            }
+            else
+            {
+                try { room.StopWatch(); } catch { }
+                if (Glass) { Glass = false; try { room.ScreenOff(); } catch { } }
+                else if (!weBlacked) try { room.ScreenOff(); weBlacked = true; } catch { }
+                if (lightLevel > 0) try { room.SetBacklight(0); } catch { }
+                what = "camera watch stopped";
+            }
+            if (!weMuted) try { if (!room.Muted) { room.SetMuted(true); weMuted = true; what += ", sound off"; } } catch { }
+            bool pin;
+            try { pin = room.HasPin; } catch { pin = false; }
+            if (pin && !pinNeeded) { pinNeeded = true; try { room.ArmLock(); } catch { } }
+            lastIdle = room.IdleSeconds;
+            return "true away (" + why + "): " + what + ", camera checks off" + (pinNeeded ? ", glass lock armed" : ", no PIN set");
+        }
+
         /// <summary>The right PIN (or Windows unlocked): the glass goes and everything comes back as on any return.</summary>
         public string Unlocked(string how)
         {
@@ -212,8 +261,9 @@ namespace ThermalGuard
             return Away ? Back("widget closed") : null;
         }
 
-        string Leave(string why, bool turnScreenOff, bool watch = true)
+        string Leave(string why, bool turnScreenOff, bool watch = true, bool lightOff = false)
         {
+            lightOff = lightOff || watch;
             Away = true;
             AwaySince = DateTime.Now;
             awayFor = 0;
@@ -226,7 +276,7 @@ namespace ThermalGuard
             if (video && s.AwayVideo == VideoAway.Pause) try { room.PauseMedia(); wePaused = true; } catch { }
             bool keepSound = video && s.AwayVideo == VideoAway.Sound;
             if (!keepSound) try { if (!room.Muted) { room.SetMuted(true); weMuted = true; } } catch { }
-            try { int l = room.Backlight; if (l > 0) { if (watch) room.SetBacklight(0); lightLevel = l; } } catch { }
+            try { int l = room.Backlight; if (l > 0) { if (lightOff) room.SetBacklight(0); lightLevel = l; } } catch { }
             weBlacked = false;
             if (turnScreenOff) try { room.ScreenOff(); weBlacked = true; } catch { }
             if (turnScreenOff && watch) try { room.StartWatch(); } catch { }
@@ -234,7 +284,7 @@ namespace ThermalGuard
             var off = new System.Collections.Generic.List<string>();
             if (turnScreenOff) off.Add("screen");
             if (weMuted) off.Add("sound");
-            if (lightLevel > 0 && watch) off.Add("keyboard light");
+            if (lightLevel > 0 && lightOff) off.Add("keyboard light");
             return "away (" + why + "): " + (off.Count > 0 ? string.Join(", ", off) + " off" : "nothing off") +
                    (wePaused ? ", video paused" : keepSound ? ", video keeps playing with sound" : video ? ", video keeps playing" : "");
         }
@@ -263,13 +313,15 @@ namespace ThermalGuard
             Glass = false;
             try { room.ScreenOff(); } catch { }
             if (lightLevel > 0) try { room.SetBacklight(0); } catch { }
-            try { room.StartWatch(); } catch { }
+            if (!TrueAway) try { room.StartWatch(); } catch { }
             lastIdle = room.IdleSeconds;
             return "glass lock dark again (untouched " + GlassDarkSeconds.ToString("0") + " s)";
         }
 
         string Back(string why, string word = "back")
         {
+            bool endsTrueAway = TrueAway;
+            if (TrueAway) { TrueAway = false; try { room.KeepAwake(false); } catch { } }
             Away = false;
             misses = 0;
             sinceLook = Never;
@@ -283,6 +335,7 @@ namespace ThermalGuard
             if (weMuted) on.Add("sound");
             if (lightLevel > 0) on.Add("keyboard light");
             string restored = string.Join(", ", on) + (on.Count > 0 ? " on" : "") + (wePaused ? (on.Count > 0 ? ", " : "") + "video playing again" : "");
+            if (endsTrueAway) restored += (restored.Length > 0 ? ", " : "") + "true away over";
             wePaused = false;
             weBlacked = false;
             weMuted = false;

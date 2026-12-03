@@ -77,8 +77,9 @@ namespace ThermalGuard
             public bool VideoPlaying { get { return Video && !VideoPaused; } }
             public void PauseMedia() { if (Video) VideoPaused = true; }
             public void ResumeMedia() { VideoPaused = false; }
-            public bool Pin, LockShown, Armed;
+            public bool Pin, LockShown, Armed, Awake;
             public bool HasPin { get { return Pin; } }
+            public void KeepAwake(bool on) { Awake = on; }
             public void ArmLock() { Armed = true; }
             public void ShowLock() { LockShown = true; ScreenIsOff = false; }
         }
@@ -324,6 +325,54 @@ namespace ThermalGuard
             d.Note(d.P.Unlocked("PIN"));
             Check("Lock now: glass at once; dark after a minute, face or touch never skips the PIN", now && needsPin
                 && !d.R.LockShown && !d.R.Mute && d.Events[d.Events.Count - 1].Contains("unlocked (PIN)"), d);
+
+            // True away (from the phone): camera checks off, the glass lock armed, the PC kept awake and working.
+            // T1. From sitting at the PC: everything off at once, armed, no watch.
+            d = new Day(pin: true); d.Note(d.P.SetTrueAway(true, "phone"));
+            Check("True away from present: all off, armed, no watch, kept awake", d.P.TrueAway && d.R.ScreenIsOff && d.R.Mute
+                && d.R.Lit == 0 && !d.R.Watching && d.R.Armed && d.P.Armed && d.R.Awake && d.P.Screen == "black"
+                && d.Events.Count == 1 && d.Events[0].Contains("true away (phone)"), d);
+
+            // T2. No glances; a touch brings the glass; untouched it goes dark without the camera watching.
+            d = new Day(pin: true); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(10 * 60, Glance.Face);
+            bool noLooks = d.R.Looks == 0 && d.R.ScreenIsOff;
+            d.Touch(); bool glassUp = d.R.LockShown && d.P.Screen == "glass";
+            d.Pass(70, Glance.Face);
+            Check("True away: no glances, input shows the glass, untouched it goes dark without watching", noLooks && glassUp
+                && d.R.ScreenIsOff && !d.R.LockShown && !d.R.Watching && d.P.TrueAway, d);
+
+            // T3. The PIN ends it: everything back, no longer kept awake.
+            d = new Day(pin: true); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(60, Glance.Face).Touch();
+            d.Note(d.P.Unlocked("PIN"));
+            Check("True away: the PIN ends it and everything comes back", !d.P.TrueAway && !d.P.Away && !d.R.Mute && !d.R.ScreenIsOff
+                && !d.R.LockShown && d.R.Lit == 2 && !d.R.Awake && d.P.Screen == "on"
+                && d.Events[d.Events.Count - 1].Contains("unlocked (PIN)"), d);
+
+            // T4. Switched off from the phone: the camera watches again, the PIN gate stays.
+            d = new Day(pin: true).Pass(60, Glance.NoFace); d.Note(d.P.SetTrueAway(true, "phone"));
+            bool stopped = !d.R.Watching;
+            d.Note(d.P.SetTrueAway(false, "phone"));
+            bool watching = d.R.Watching && d.R.Armed && d.R.ScreenIsOff && !d.P.TrueAway && !d.R.Awake;
+            d.Touch();
+            Check("True away off from the phone: the glass gate stays, the watch comes back", stopped && watching && d.R.LockShown
+                && d.Events[d.Events.Count - 2].Contains("true away off (phone)"), d);
+
+            // T5. Switched off while the glass is up: the glass and the PIN gate stay.
+            d = new Day(pin: true); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(10, Glance.Face).Touch();
+            d.Note(d.P.SetTrueAway(false, "phone"));
+            Check("True away off while the glass is up: the glass and the PIN gate stay", d.R.LockShown && d.R.Armed && d.P.Glass
+                && !d.P.TrueAway, d);
+
+            // T6. No PIN set: true away still mutes and blacks; the first touch brings everything back and ends it.
+            d = new Day(pin: false); d.Note(d.P.SetTrueAway(true, "phone"));
+            bool offNoPin = d.R.ScreenIsOff && d.R.Mute && !d.R.Armed;
+            d.Pass(30, Glance.Face).Touch();
+            Check("True away without a PIN: input brings everything back and ends it", offNoPin && !d.P.TrueAway && !d.R.ScreenIsOff
+                && !d.R.Mute && !d.R.Awake && d.R.Looks == 0 && d.Events[d.Events.Count - 1].Contains("back (input)"), d);
+
+            // T7. The away check switched off does not undo it.
+            d = new Day(on: false); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(60, Glance.Face);
+            Check("True away with the away check off stays on", d.P.TrueAway && d.R.ScreenIsOff && d.R.Mute && d.P.Away, d);
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

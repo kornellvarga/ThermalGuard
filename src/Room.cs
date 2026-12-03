@@ -11,6 +11,7 @@ namespace ThermalGuard
     {
         [StructLayout(LayoutKind.Sequential)] struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
+        [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
         [DllImport("powrprof.dll")] static extern uint CallNtPowerInformation(int level, IntPtr inBuf, uint inLen, out uint outBuf, uint outLen);
 
         readonly Shades shades = new Shades();
@@ -173,6 +174,9 @@ namespace ThermalGuard
         public void ScreenOn() { shades.Close(); }
 
         public bool HasPin { get { return LockPin.Exists; } }
+
+        // ES_CONTINUOUS | ES_SYSTEM_REQUIRED from the widget's UI thread, which lives as long as the widget does.
+        public void KeepAwake(bool on) { SetThreadExecutionState(on ? 0x80000001u : 0x80000000u); }
         public void ArmLock() { shades.Arm(); }
         public void ShowLock() { shades.Glass(); }
 

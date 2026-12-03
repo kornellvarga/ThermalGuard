@@ -53,6 +53,32 @@ namespace ThermalGuard
             try { listener.Stop(); } catch { }
         }
 
+        /// <summary>
+        /// Hands work to another thread (post, like the widget's BeginInvoke) and waits up to waitMs for it to start.
+        /// Not started by then: it is dropped and never runs late, and the answer is 503 busy. Started: its answer,
+        /// once it finishes (up to waitMs more).
+        /// </summary>
+        public static DoorReply Handoff(Action<Action> post, Func<DoorReply> work, int waitMs)
+        {
+            int state = 0;   // 0 waiting, 1 started, 2 dropped
+            var box = new DoorReply[] { DoorReply.Error(503, "busy") };
+            var done = new ManualResetEventSlim();   // never disposed: a dropped hand-over may still be queued
+            try
+            {
+                post(() =>
+                {
+                    if (Interlocked.CompareExchange(ref state, 1, 0) != 0) return;   // dropped: too late to run
+                    try { box[0] = work(); }
+                    catch (Exception x) { box[0] = DoorReply.Error(500, x.GetType().Name); }
+                    finally { done.Set(); }
+                });
+            }
+            catch (InvalidOperationException) { return DoorReply.Error(503, "busy"); }   // the widget is closing
+            if (done.Wait(waitMs)) return box[0];
+            if (Interlocked.CompareExchange(ref state, 2, 0) == 0) return DoorReply.Error(503, "busy");
+            return done.Wait(waitMs) ? box[0] : DoorReply.Error(503, "busy");
+        }
+
         /// <summary>The door's key: made once (32 hex characters) and kept beside the settings.</summary>
         public static string LoadKey(string folder)
         {

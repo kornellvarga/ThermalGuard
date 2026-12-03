@@ -334,25 +334,11 @@ namespace ThermalGuard
         }
 
         // The phone (through its PC host) asks or tells something. Runs on the door's thread: the work is done on
-        // this window's thread, like a click, and the answer waits for it at most 2 seconds.
+        // this window's thread, like a click. Not started within 2 s (the widget is busy): dropped, 503 busy.
         DoorReply OnDoor(string method, string path, string query)
         {
-            var box = new DoorReply[] { DoorReply.Error(503, "busy") };
-            if (!IsHandleCreated || IsDisposed) return box[0];
-            using (var done = new ManualResetEventSlim())
-            {
-                try
-                {
-                    BeginInvoke((Action)(() =>
-                    {
-                        try { box[0] = DoorWork(method, path, query); }
-                        catch (Exception x) { box[0] = DoorReply.Error(500, x.GetType().Name); }
-                        finally { try { done.Set(); } catch (ObjectDisposedException) { } }
-                    }));
-                }
-                catch (InvalidOperationException) { return box[0]; }
-                return done.Wait(2000) ? box[0] : DoorReply.Error(503, "busy");
-            }
+            if (!IsHandleCreated || IsDisposed) return DoorReply.Error(503, "busy");
+            return Door.Handoff(a => BeginInvoke(a), () => DoorWork(method, path, query), 2000);
         }
 
         DoorReply DoorWork(string method, string path, string query)

@@ -456,6 +456,20 @@ namespace ThermalGuard
                 }
             }
 
+            // The door's hand-over to the widget's thread: done in time = its answer; not started in time = 503 busy, and
+            // then it never runs late (the phone said "not done", so it must not happen anyway).
+            {
+                int ran = 0;
+                Func<DoorReply> work = () => { ran++; return new DoorReply(200, "{}"); };
+                DoorReply inTime = Door.Handoff(a => a(), work, 200);
+                Action later = null;
+                DoorReply late = Door.Handoff(a => later = a, work, 50);
+                if (later != null) later();
+                DoorReply gone = Door.Handoff(a => { throw new InvalidOperationException(); }, work, 50);
+                Check("Door: a command not started in time is dropped, never run late", inTime.Code == 200 && late.Code == 503
+                    && gone.Code == 503 && ran == 1, "   in time " + inTime.Code + ", late " + late.Code + ", gone " + gone.Code + ", ran " + ran + " time(s)");
+            }
+
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));
             return failed == 0 ? 0 : 1;

@@ -14,8 +14,11 @@ namespace ThermalGuard
         [DllImport("powrprof.dll")] static extern uint CallNtPowerInformation(int level, IntPtr inBuf, uint inLen, out uint outBuf, uint outLen);
 
         readonly System.Collections.Generic.List<Form> covers = new System.Collections.Generic.List<Form>();
-        Process look;
+        Process look, watch, pausing;
         DateTime lookStarted;
+        readonly Settings s;
+
+        public Room(Settings s) { this.s = s; }
 
         public double IdleSeconds
         {
@@ -25,13 +28,6 @@ namespace ThermalGuard
                 if (!GetLastInputInfo(ref i)) return 0;
                 return unchecked((uint)Environment.TickCount - i.dwTime) / 1000.0;
             }
-        }
-
-        // SystemExecutionState (16) carries ES_DISPLAY_REQUIRED (2) while any app (a video player, a browser
-        // playing video, a presentation) asks Windows to keep the screen on.
-        public bool DisplayWanted
-        {
-            get { uint es; return CallNtPowerInformation(16, IntPtr.Zero, 0, out es, 4) == 0 && (es & 2) != 0; }
         }
 
         // Windows notes every app's webcam use here; an open session (start set, stop 0) means it is in use now.
@@ -94,6 +90,63 @@ namespace ThermalGuard
             catch { code = Glance.Failed; }
             look.Dispose();
             look = null;
+            return code;
+        }
+
+        // SystemExecutionState (16) carries ES_DISPLAY_REQUIRED (2) while an app keeps the screen on: a browser
+        // playing a video (YouTube), a video player, a presentation. Music alone does not set it.
+        public bool VideoPlaying
+        {
+            get { uint es; return CallNtPowerInformation(16, IntPtr.Zero, 0, out es, 4) == 0 && (es & 2) != 0; }
+        }
+
+        public void PauseMedia() { pausing = Helper("--media pause"); }
+
+        public void ResumeMedia()
+        {
+            // Let the pause finish first (it notes what it paused); it takes well under a second.
+            if (pausing != null) { try { pausing.WaitForExit(3000); } catch { } pausing.Dispose(); pausing = null; }
+            var p = Helper("--media resume");
+            if (p != null) p.Dispose();
+        }
+
+        static Process Helper(string args)
+        {
+            var p = Process.Start(new ProcessStartInfo(Application.ExecutablePath, args) { UseShellExecute = false, CreateNoWindow = true });
+            try { p.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+            return p;
+        }
+
+        public bool Watching { get { return watch != null; } }
+
+        /// <summary>ThermalGuard.exe --watch: the camera stays open and checks twice a second until it sees a face.</summary>
+        public void StartWatch()
+        {
+            if (watch != null || s.AwayWatchMinutes <= 0) return;
+            var psi = new ProcessStartInfo(Application.ExecutablePath,
+                "--watch " + s.AwayWatchMinutes.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " + Process.GetCurrentProcess().Id)
+                { UseShellExecute = false, CreateNoWindow = true };
+            watch = Process.Start(psi);
+            try { watch.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+        }
+
+        public void StopWatch()
+        {
+            if (watch == null) return;
+            try { if (!watch.HasExited) { watch.Kill(); watch.WaitForExit(2000); } } catch { }
+            watch.Dispose();
+            watch = null;
+        }
+
+        /// <summary>How the watch ended (Glance codes), or null while it is still watching.</summary>
+        public int? CollectWatch()
+        {
+            if (watch == null) return null;
+            int code;
+            try { if (!watch.HasExited) return null; code = watch.ExitCode; }
+            catch { code = Glance.Failed; }
+            watch.Dispose();
+            watch = null;
             return code;
         }
 

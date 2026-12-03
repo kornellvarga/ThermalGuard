@@ -41,30 +41,47 @@ Tune from that.
 
 ## Away check (on by default; right-click > Away check, or `AwayCheck=false` in settings.ini)
 
-When nobody is at the laptop: sound muted, keyboard light off, screen black. Any key, mouse or touch input
-brings them back within a quarter second. Only what the widget turned off is turned back on: sound you had
-muted yourself stays muted.
+When nobody is at the laptop: sound muted, keyboard light off, screen black. When you come back, your face
+or any key, mouse or touch input brings them back at once. Only what the widget turned off is turned back
+on: sound you had muted yourself stays muted.
 
 The screen is covered in black rather than switched off. On this laptop (Modern Standby) switching the
 screen off puts the whole machine into standby (measured: Windows logs "entering Modern Standby" one second
 after `SC_MONITORPOWER`), and standby can pause running work. Black on the mini-LED panel lets its dimming
 zones go dark while everything keeps running. The cover never takes the keyboard from your window.
 
-- **While you work it does nothing**: no glances while there is keyboard or mouse input.
-- After **2 min** without input it takes **one webcam glance every 20 s**. **Two glances in a row
-  without a face** = away (about 2 min 20 s after the last input). A face seen = nothing happens.
-- **Paused** while a video or presentation keeps the screen on (Windows' display-required request), and while
-  another app (a call) has the camera. **Locked** (Win+L) counts as away at once: sound and light off,
-  Windows handles the screen; back on unlock.
-- **Dark room**, too dark to see a face: away only after 5 min without input plus two dark glances.
-- **The picture never leaves memory**: no file, no window, no network. Each glance runs in its own short
-  process (`ThermalGuard.exe --look`, low priority) that opens the camera read-only (it never takes the
-  camera from a call), looks at one frame, answers with its exit code and quits. Only the laptop's own
-  front camera is used, never a virtual camera (for example a phone's camera that Phone Link adds; it is
-  listed first and opening it would switch on the phone's camera). The camera light comes on for each glance.
-- **Cost, measured**: a glance takes about 2-4 s and 0.5 s of CPU time on one core, and about 70 MB of
-  memory that is freed the moment it exits. At one glance per 20 s while idle that is about 2.5 % of one
-  core, under 0.1 % of the whole CPU; while you work, zero. The widget itself never loads the camera code.
+- **While you type or move the mouse it does nothing.**
+- After **10 s** without input it takes **one webcam glance every 10 s**. A glance looks at up to four
+  frames about a quarter second apart and stops at the first face, so a turned head or a blurred frame does
+  not count as gone. The **first glance without a face** = away (10-20 s after you leave). A face seen =
+  nothing happens.
+- **Once away, the camera watches for you** (`ThermalGuard.exe --watch`): it stays open and checks twice a
+  second, and your face brings everything back within about a second, no touch needed. After 30 min away
+  (`AwayWatchMinutes`) it stops watching so the camera does not run all night; then a touch brings it back.
+- **A video playing when you leave** (YouTube in a browser, a player: any app keeping the screen on),
+  right-click > When I leave a video playing (`AwayVideo`):
+  - **Pause it, play again when I'm back** (default): paused through Windows' media controls (the
+    play/pause in the volume flyout), so exactly that video stops and the same one plays on when you return;
+    something you had paused yourself stays paused.
+  - **Keep playing, muted**: screen black, sound off, the video runs on.
+  - **Keep playing with sound**: screen black, the sound stays (listening from across the room).
+  - **Leave everything on**: no glances while a video plays.
+- **Paused** while another app (a call) has the camera. **Locked** (Win+L) counts as away at once: sound and light off, Windows handles
+  the screen, no camera; back on unlock.
+- **Dark room**, too dark to see a face: away only after 5 min without input. In the dark, with the screen
+  black, the camera cannot see you come back either; a touch does.
+- **Hover card**: the Away line counts down to the next glance ("first glance in 7 s", "glancing now",
+  "next glance in 10 s · saw you"), or says why it is paused or since when you are away.
+- **The picture never leaves memory**: no file, no window, no network. Glances and the watch run in their
+  own short-lived, low-priority processes that open the camera read-only (they never take the camera from
+  a call). Only the laptop's own front camera is used, never a virtual camera (for example a phone's camera
+  that Phone Link adds; it is listed first and opening it would switch on the phone's camera).
+- **The camera light** comes on for every glance and stays on while it watches for your return. It is wired
+  to the camera; there is no infrared or presence sensor on this laptop that could see you without it.
+- **Cost, measured**: a glance takes about 2-4 s and 0.5 s of CPU time on one core, and about 60-70 MB of
+  memory that is freed the moment it exits: at one per 10 s, about 5 % of one core, under 0.2 % of the whole
+  CPU, and only while you sit still or are away. The widget's own away ticks (four a second) and drawing use
+  about 0.7 % of one core and 10 MB; it never loads the camera code itself.
 - **Lights**: the keyboard backlight only, through the ASUS keyboard's own command (the one Fn+F2/F3 sends).
   The light bar and lid logo belong to Armoury Crate's lighting service, which keeps no state the widget
   could restore, so they are left alone.
@@ -82,10 +99,13 @@ zones go dark while everything keeps running. The cover never takes the keyboard
   through Core Audio (`IAudioEndpointVolume`); keyboard light with HID feature report `5A BA C5 C4 <0-3>`
   to the ASUS keyboard (`VID_0B05&PID_19B6`), the level to restore read from the ASUS service's
   `HKLM\SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys`
-  (`HidKeybdLightLevel`); idle time from `GetLastInputInfo`; a playing video from the system execution
-  state (`CallNtPowerInformation`, `ES_DISPLAY_REQUIRED`); a camera in use from Windows' camera privacy
+  (`HidKeybdLightLevel`); idle time from `GetLastInputInfo`; a playing video from the system execution state
+  (`CallNtPowerInformation`, `ES_DISPLAY_REQUIRED`); pause and resume through
+  `GlobalSystemMediaTransportControlsSessionManager` (`--media pause|resume`, the paused ones noted in
+  `%LOCALAPPDATA%\ThermalGuard\paused-media.txt`); a camera in use from Windows' camera privacy
   record (`CapabilityAccessManager\ConsentStore\webcam`, an entry with `LastUsedTimeStop` 0); the face
-  with `Windows.Media.FaceAnalysis.FaceDetector` on one grey frame.
+  with `Windows.Media.FaceAnalysis.FaceDetector` (one grey frame per glance; NV12 frames twice a second while
+  watching).
 - Armoury Crate does not notice these switches and does not fight them. Its own pick is read from
   `HKLM\SOFTWARE\ASUS\Armoury Crate Service\ThrottlePlugin\ROG ATKStatus` (`ThrottleModeOnAC/OnDC`:
   1 Silent, 2 Performance, 3 Turbo, 4 Manual).
@@ -98,10 +118,12 @@ Stop the running widget first (the exe is locked while it runs).
 
 - `bin\ThermalGuard.exe --selftest report.txt` runs the rules on made-up heat (9 scenarios: hot Turbo budget,
   light Turbo, GPU 88, GPU spike, pinned CPU in Performance and in Turbo, cooling back up, battery, asleep GPU)
-  and the away check on a made-up room (10: walking away, sitting still, already muted, video, call, dark
-  room, one miss, touched mid-glance, locked, switched off). Touches no hardware; exit code 0 = all passed.
+  and the away check on a made-up room (15: walking away, seen coming back, watch running out, sitting still,
+  already muted, the four video choices, no video with the sound choice, call, dark room, touched mid-glance,
+  locked, switched off). Touches no hardware; exit code 0 = all passed.
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
-  missing, 4 error.
+  missing, 4 error. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`
+  is gone (exit 0).
 - `bin\ThermalGuard.exe --snapshot out.png` draws the widget and its card in a few states to a PNG.
 
 ## Status / resume point
@@ -109,7 +131,8 @@ Stop the running widget first (the exe is locked while it runs).
 - v1 built and running from autostart. Verified live: temperatures, fans, the climb
   Silent → Performance → Turbo (one calm minute each), Armoury Crate mapping, autostart entry, memory.
   Step-downs verified by the self-test only (not provoked on the real laptop).
-- Away check verified live: two empty glances, then screen black, sound muted, keyboard light off; back on
-  the first input; no Modern Standby entry in between. Glance cost measured as above.
+- Away check verified live (first version: two glances 20 s apart after 2 min): screen black, sound muted,
+  keyboard light off; back on the first input; no Modern Standby entry in between. Glance and watch costs
+  measured as above.
 - Next: after a few heavy sessions, read the logs and tune the budget and limits (is 20 min of hot Turbo safe;
   is Performance sustainable under full load with the dead fan). The real fix is replacing the GPU fan.

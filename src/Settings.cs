@@ -6,6 +6,9 @@ using System.Text;
 
 namespace ThermalGuard
 {
+    /// <summary>What happens to a video playing when you leave.</summary>
+    enum VideoAway { Pause, Muted, Sound, StayOn }
+
     /// <summary>Widget state and the switching rules, kept in %LOCALAPPDATA%\ThermalGuard\settings.ini.</summary>
     sealed class Settings
     {
@@ -29,9 +32,11 @@ namespace ThermalGuard
 
         // Away detection: screen, sound and keyboard light off while nobody is at the laptop.
         public bool PresenceOn = true;
-        public double AwayIdleSeconds = 120;      // no input this long before the first glance
-        public double AwayLookSeconds = 20;       // then a glance this often
-        public double AwayMisses = 2;             // glances in a row without a face = away
+        public double AwayIdleSeconds = 10;       // no input this long before the first glance
+        public double AwayLookSeconds = 10;       // then a glance this often
+        public double AwayMisses = 1;             // glances in a row without a face = away
+        public double AwayWatchMinutes = 30;      // once away, the camera watches for your return this long
+        public VideoAway AwayVideo = VideoAway.Pause;
         public double AwayDarkIdleSeconds = 300;  // too dark to see a face: away once idle this long
 
         public static string Folder
@@ -98,10 +103,13 @@ namespace ThermalGuard
             Num(v, "CalmSeconds", ref CalmSeconds, 5, 3600);
             Num(v, "StepUpDelaySeconds", ref StepUpDelaySeconds, 0, 3600);
             if (v.TryGetValue("AwayCheck", out t)) PresenceOn = t.Trim().ToLowerInvariant() != "false";
-            Num(v, "AwayIdleSeconds", ref AwayIdleSeconds, 10, 7200);
+            Num(v, "AwayIdleSeconds", ref AwayIdleSeconds, 5, 7200);
             Num(v, "AwayLookSeconds", ref AwayLookSeconds, 5, 600);
             Num(v, "AwayMisses", ref AwayMisses, 1, 10);
             Num(v, "AwayDarkIdleSeconds", ref AwayDarkIdleSeconds, 10, 7200);
+            Num(v, "AwayWatchMinutes", ref AwayWatchMinutes, 0, 1440);
+            VideoAway va;
+            if (v.TryGetValue("AwayVideo", out t) && Enum.TryParse(t.Trim(), true, out va) && Enum.IsDefined(typeof(VideoAway), va)) AwayVideo = va;
             LoadedStamp = File.GetLastWriteTimeUtc(FilePath);
         }
 
@@ -157,13 +165,19 @@ namespace ThermalGuard
             b.AppendLine();
             b.AppendLine("# Away check: after AwayIdleSeconds without keyboard or mouse input, one webcam glance every AwayLookSeconds");
             b.AppendLine("# (the picture is never saved or sent). AwayMisses glances in a row without a face: sound muted, keyboard");
-            b.AppendLine("# light off, screen off. Any input brings them back. A playing video or a call using the camera pauses it.");
+            b.AppendLine("# light off, screen black. Then the camera watches for your face for AwayWatchMinutes (camera light on);");
+            b.AppendLine("# your face or any input brings everything back. A call using the camera pauses it; a playing video");
+            b.AppendLine("# follows AwayVideo below.");
             b.AppendLine("# In a room too dark to see a face it waits for AwayDarkIdleSeconds without input instead.");
             b.AppendLine("AwayCheck=" + (PresenceOn ? "true" : "false"));
             b.AppendLine("AwayIdleSeconds=" + AwayIdleSeconds.ToString(ci));
             b.AppendLine("AwayLookSeconds=" + AwayLookSeconds.ToString(ci));
             b.AppendLine("AwayMisses=" + AwayMisses.ToString(ci));
             b.AppendLine("AwayDarkIdleSeconds=" + AwayDarkIdleSeconds.ToString(ci));
+            b.AppendLine("AwayWatchMinutes=" + AwayWatchMinutes.ToString(ci));
+            b.AppendLine("# A video playing when you leave: Pause (and play again when you are back), Muted (keeps playing, no");
+            b.AppendLine("# sound), Sound (keeps playing with sound, screen still black), StayOn (nothing turns off while it plays).");
+            b.AppendLine("AwayVideo=" + AwayVideo);
             try
             {
                 Directory.CreateDirectory(Folder);

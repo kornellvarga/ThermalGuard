@@ -30,6 +30,17 @@ namespace ThermalGuard
             {
                 Environment.Exit(LookOnce());
             }
+            if (args.Length == 2 && args[0] == "--media")       // pause / resume what is playing
+            {
+                Environment.Exit(MediaRun(args[1]));
+            }
+            double watchMinutes; int parent;
+            if (args.Length == 3 && args[0] == "--watch"                  // while away: watches for your face
+                && double.TryParse(args[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out watchMinutes)
+                && int.TryParse(args[2], out parent))
+            {
+                Environment.Exit(WatchFor(watchMinutes, parent));
+            }
             bool created;
             using (var single = new Mutex(true, @"Local\ThermalGuard.Widget", out created))
             {
@@ -48,6 +59,16 @@ namespace ThermalGuard
         {
             try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
             return Glance.Run(false);
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static int MediaRun(string verb) { return Media.Run(verb); }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static int WatchFor(double minutes, int parent)
+        {
+            try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+            return Glance.Watch(minutes, parent);
         }
 
         public static void Crash(Exception e)
@@ -211,7 +232,9 @@ namespace ThermalGuard
         readonly Asus asus = new Asus();
         readonly Governor gov;
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 2000 };
-        readonly System.Windows.Forms.Timer awayTimer = new System.Windows.Forms.Timer { Interval = 250 };   // only while away: quick return
+        readonly System.Windows.Forms.Timer presenceTimer = new System.Windows.Forms.Timer { Interval = 250 };   // away check: quick to react
+        DateTime lastPresenceTick = DateTime.Now;
+        string shownLive;
         readonly Room room;
         readonly Presence presence;
         readonly DetailCard detail = new DetailCard();
@@ -232,18 +255,15 @@ namespace ThermalGuard
             var w = new Widget(false);
             w.gov.Tick(2, OnBattery());
             var frames = new System.Collections.Generic.List<Bitmap>();
-            w.presence.Status = "on, you're here";
             frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s, w.presence)));
             w.hovered = true;
             frames.Add(w.Frame(W, H, w.Draw));
             w.hovered = false;
             w.gov.Pretend(Level.Turbo, 12 * 60);
             frames.Add(w.Frame(W, H, w.Draw));
-            w.presence.Status = "idle 2:20, no face 1 of 2";
             frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s, w.presence)));
             w.gov.Pretend(Level.Performance, 17 * 60);
             frames.Add(w.Frame(W, H, w.Draw));
-            w.presence.Status = "paused: video on screen";
             frames.Add(w.detail.Frame(DetailCard.W, DetailCard.H, g => w.detail.DrawFor(g, w.gov, w.s, w.presence)));
             int pad = w.Px(20), gap = w.Px(10), bw = 0, bh = pad;
             foreach (var f in frames) { bw = Math.Max(bw, f.Width); bh += f.Height + gap; }
@@ -266,7 +286,7 @@ namespace ThermalGuard
             s = Settings.Load(live);
             asus.ReadOnly = !live;
             gov = new Governor(s, asus);
-            room = new Room();
+            room = new Room(s);
             presence = new Presence(s, room);
             if (live) Log.Prune();
 
@@ -294,7 +314,8 @@ namespace ThermalGuard
             if (s.FirstRun) try { Autostart = true; } catch (Exception ex) { Program.Crash(ex); }
             timer.Tick += (o, e) => Step();
             timer.Start();
-            awayTimer.Tick += (o, e) => { Note(presence.Step(0)); if (!presence.Away) awayTimer.Stop(); };
+            presenceTimer.Tick += (o, e) => PresenceTick();
+            presenceTimer.Start();
             SystemEvents.PowerModeChanged += OnPowerChanged;
             SystemEvents.SessionSwitch += OnSessionSwitch;
         }
@@ -307,6 +328,29 @@ namespace ThermalGuard
         }
 
         void Note(string what) { if (what != null) Log.Event(gov, what); }
+
+        // Four times a second: glances start on time, and a touch or your face brings everything back at once.
+        // Each tick is an idle-time read and a few comparisons; the camera work runs in its own short processes.
+        void PresenceTick()
+        {
+            try
+            {
+                DateTime now = DateTime.Now;
+                double dt = Math.Max(0, Math.Min(10, (now - lastPresenceTick).TotalSeconds));
+                lastPresenceTick = now;
+                int? glance = room.Collect();
+                if (glance.HasValue) Note(presence.Answer(glance.Value));
+                int? watched = room.CollectWatch();
+                if (watched.HasValue) Note(presence.Watched(watched.Value));
+                Note(presence.Step(dt));
+                if (detail.Visible)
+                {
+                    string live = presence.Live();
+                    if (live != shownLive) { shownLive = live; detail.Redraw(gov, s, presence, Bounds); }
+                }
+            }
+            catch (Exception e) { Program.Crash(e); }
+        }
 
         protected override void OnShown(EventArgs e)
         {
@@ -358,10 +402,6 @@ namespace ThermalGuard
                 gov.Tick(dt, battery);
                 if (now >= reassertA) { reassertA = DateTime.MaxValue; gov.Reassert(); }
                 if (now >= reassertB) { reassertB = DateTime.MaxValue; gov.Reassert(); }
-                int? glance = room.Collect();
-                if (glance.HasValue) Note(presence.Answer(glance.Value));
-                Note(presence.Step(dt));
-                if (presence.Away) awayTimer.Start();
                 Log.Row(gov);
                 Render();
                 if (++ticks == 15 || ticks % 300 == 0) Trim();   // 30 s after start, then every 10 min
@@ -516,6 +556,24 @@ namespace ThermalGuard
             var onTop = new ToolStripMenuItem("Always on top");
             var start = new ToolStripMenuItem("Start with Windows");
             var away = new ToolStripMenuItem("Away check (screen, sound, light off)");
+            var video = new ToolStripMenuItem("When I leave a video playing");
+            var videoItems = new[]
+            {
+                new { Item = new ToolStripMenuItem("Pause it, play again when I'm back"), Mode = VideoAway.Pause },
+                new { Item = new ToolStripMenuItem("Keep playing, muted"), Mode = VideoAway.Muted },
+                new { Item = new ToolStripMenuItem("Keep playing with sound"), Mode = VideoAway.Sound },
+                new { Item = new ToolStripMenuItem("Leave everything on"), Mode = VideoAway.StayOn },
+            };
+            foreach (var v in videoItems)
+            {
+                var mode = v.Mode;
+                v.Item.Click += (o, e) => { s.AwayVideo = mode; s.Save(); };
+                video.DropDownItems.Add(v.Item);
+            }
+            video.DropDown.Renderer = m.Renderer;
+            ((ToolStripDropDownMenu)video.DropDown).ShowImageMargin = false;
+            ((ToolStripDropDownMenu)video.DropDown).ShowCheckMargin = true;
+            video.DropDownOpening += (o, e) => { foreach (var v in videoItems) v.Item.Checked = s.AwayVideo == v.Mode; };
             upTurbo.Click += (o, e) => SetMax(Level.Turbo);
             upPerf.Click += (o, e) => SetMax(Level.Performance);
             silent.Click += (o, e) => SetMax(Level.Silent);
@@ -524,7 +582,7 @@ namespace ThermalGuard
             away.Click += (o, e) => { s.PresenceOn = !s.PresenceOn; s.Save(); Step(); };
             m.Items.Add(upTurbo); m.Items.Add(upPerf); m.Items.Add(silent);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(away); m.Items.Add(onTop); m.Items.Add(start);
+            m.Items.Add(away); m.Items.Add(video); m.Items.Add(onTop); m.Items.Add(start);
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Open log folder", null, (o, e) => { Directory.CreateDirectory(Log.Folder); Process.Start("explorer.exe", "\"" + Log.Folder + "\""); });
             m.Items.Add("Edit rules…", null, (o, e) => Process.Start("notepad.exe", "\"" + Settings.FilePath + "\""));
@@ -538,6 +596,7 @@ namespace ThermalGuard
                 onTop.Checked = s.TopMost;
                 start.Checked = Autostart;
                 away.Checked = s.PresenceOn;
+                video.Enabled = s.PresenceOn;
             };
             return m;
         }
@@ -556,7 +615,7 @@ namespace ThermalGuard
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             timer.Stop();
-            awayTimer.Stop();
+            presenceTimer.Stop();
             Note(presence.Release());
             if (e.CloseReason == CloseReason.UserClosing && asus.SetLevel(Level.Silent)) Log.Event(gov, "closed, Silent");
             s.Save();
@@ -651,8 +710,8 @@ namespace ThermalGuard
                 // Away check, then the last switch
                 using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                 {
-                    gr.DrawString("Away check", label, dim, 14, 120);
-                    gr.DrawString(p.Status, small, text, new RectangleF(84, 120, W - 94, 16), sf);
+                    gr.DrawString("Away", label, dim, 14, 120);
+                    gr.DrawString(p.Live(), small, text, new RectangleF(52, 120, W - 62, 16), sf);
                     string last = g.LastSwitchTime.ToString("HH:mm") + "  " + g.LastSwitch;
                     gr.DrawString(last, small, dim, new RectangleF(14, 138, W - 24, 16), sf);
                 }

@@ -124,7 +124,8 @@ the network). The phone reaches it through its own host program on this PC, whic
 request needs the key in `%LOCALAPPDATA%\ThermalGuard\door.key` (made on first start) in an `X-Door-Key` header.
 
 - `GET /status`: mode, the highest mode Auto may use, CPU and GPU temperatures, GPU fan, battery, what the screens
-  show (`on`, `black`, `glass`, `locked`), sound, away, true away, whether the PIN is needed, the next step.
+  show (`on`, `black`, `glass`, `locked`), sound, away, true away, whether the PIN is needed, seconds since the last
+  input (`idleSec`, so the phone never puts a PC in use into true away), the next step.
 - `POST /ceiling?to=turbo|performance|silent`, the same as the right-click choice.
 - `POST /mute?on=1|0`: only the sound; the glass and its PIN stay as they are.
 - A request the widget cannot start within 2 s (it is busy) answers 503 and is dropped, never run late.

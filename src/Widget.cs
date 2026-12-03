@@ -386,6 +386,8 @@ namespace ThermalGuard
             bool muted = false, pin = false;
             try { muted = room.Muted; } catch { }
             try { pin = room.HasPin; } catch { }
+            int idle = -1;
+            try { idle = (int)Math.Min(room.IdleSeconds, 86400); } catch { }
             return Door.Json(new System.Collections.Generic.Dictionary<string, object>
             {
                 { "v", 1 },
@@ -401,6 +403,7 @@ namespace ThermalGuard
                 { "trueAway", presence.TrueAway },
                 { "armed", presence.Armed },
                 { "pin", pin },
+                { "idleSec", idle },
                 { "awaySince", presence.Away ? presence.AwaySince.ToString("HH:mm") : "" },
                 { "note", gov.Error.Length > 0 ? gov.Error : DetailCard.NextLine(gov, s) },
             });

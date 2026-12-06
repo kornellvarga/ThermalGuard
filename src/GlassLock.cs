@@ -44,6 +44,7 @@ namespace ThermalGuard
         string shownMinute;
         Action<string> setupDone;
 
+        public readonly Tries Tries;
         public Pad Pad { get; private set; }
         public Mode Now { get; private set; }
         public bool Open { get { return screens.Count > 0; } }
@@ -54,6 +55,7 @@ namespace ThermalGuard
 
         public Shades()
         {
+            Tries = new Tries(() => T);
             anim.Tick += (o, e) => Animate();
             tick.Tick += (o, e) => Tick();
             SystemEvents.SessionSwitch += (o, e) =>
@@ -63,7 +65,8 @@ namespace ThermalGuard
             };
         }
 
-        /// <summary>A tiny blurred copy of every screen as it is now, for the glass. Never saved or sent.</summary>
+        /// <summary>A tiny blurred copy of every screen as it is now, for the glass. Never saved; only the main screen's goes,
+        /// blurred further, to your own phone while it shows the glass (Backdrop).</summary>
         public void Capture()
         {
             DropCaptures();
@@ -108,7 +111,7 @@ namespace ThermalGuard
             if (!Open) OpenScreens(0);
             Arm();
             Now = Mode.Lock;
-            Pad = new Pad(Pad.Step.Lock, length, () => T, a => Post(a));
+            Pad = new Pad(Pad.Step.Lock, length, () => T, a => Post(a), Tries);
             Wire(Pad);
             if (cursorHidden) { Cursor.Show(); cursorHidden = false; }
             Build(fromBlack);
@@ -129,6 +132,29 @@ namespace ThermalGuard
             guardForLock = false;
             Build(false);
             tick.Start();
+        }
+
+        /// <summary>The main screen's blurred copy as a small JPEG for the glass on the phone, or null when there is none.</summary>
+        public byte[] Backdrop()
+        {
+            Bitmap b;
+            if (!tiny.TryGetValue(Screen.PrimaryScreen.DeviceName, out b)) return null;
+            using (var copy = new Bitmap(b.Width, b.Height, PixelFormat.Format32bppArgb))
+            using (var m = new System.IO.MemoryStream())
+            {
+                using (var g = Graphics.FromImage(copy)) g.DrawImage(b, new Rectangle(0, 0, b.Width, b.Height));
+                GlassArt.Blur(copy, 4, 3);
+                copy.Save(m, ImageFormat.Jpeg);
+                return m.ToArray();
+            }
+        }
+
+        /// <summary>The phone's PIN was checked. Right: the glass fades as after the pad (the caller brings the rest back).</summary>
+        public void PhoneTried(bool right)
+        {
+            Tries.End(right);
+            if (right) { if (Open && Now == Mode.Lock && fadeOutAt < 0) { fadeOutAt = T; anim.Start(); } }
+            else if (Pad != null) { Pad.PhoneWrong(); anim.Start(); }
         }
 
         /// <summary>The right PIN was entered since the last call.</summary>
@@ -540,6 +566,24 @@ namespace ThermalGuard
         }
     }
 
+    /// <summary>Wrong PINs, counted together for the pad on the glass and the phone: every fifth one means 30 s of waiting.
+    /// Only the right PIN starts the count again, not the glass going dark.</summary>
+    sealed class Tries
+    {
+        readonly Func<double> now;
+        double until = -1, checkingUntil = -1;
+        public int Wrong { get; private set; }
+        public Tries(Func<double> now) { this.now = now; }
+        public double WaitSeconds { get { return Math.Max(0, until - now()); } }
+        public bool Waiting { get { return WaitSeconds > 0; } }
+        public void Miss() { Wrong++; if (Wrong % 5 == 0) until = now() + 30; }
+        public void Clear() { Wrong = 0; until = -1; }
+
+        /// <summary>One PIN from the phone at a time: false while another is being checked (at most 5 s).</summary>
+        public bool Begin() { if (now() < checkingUntil) return false; checkingUntil = now() + 5; return true; }
+        public void End(bool right) { checkingUntil = -1; if (right) Clear(); else Miss(); }
+    }
+
     /// <summary>The PIN being typed: unlocking, or setting / changing the PIN.</summary>
     sealed class Pad
     {
@@ -556,14 +600,16 @@ namespace ThermalGuard
         public bool Busy { get; private set; }         // checking or saving
         public bool Warn { get; private set; }
         public string Title { get; private set; }
-        public int Wrong { get; private set; }
-        public double ShakeAt = -1, WaitUntil = -1;
+        readonly Tries tries;
+        public int Wrong { get { return tries.Wrong; } }
+        public double ShakeAt = -1;
         public bool WaitShown;
         public event Action Changed;
         public event Action<bool> Finished;
 
-        public Pad(Step step, int need, Func<double> now, Action<Action> post)
+        public Pad(Step step, int need, Func<double> now, Action<Action> post, Tries shared = null)
         {
+            tries = shared ?? new Tries(now);
             this.now = now;
             this.post = post;
             Now = step;
@@ -573,7 +619,7 @@ namespace ThermalGuard
         }
 
         public int Count { get { return digits.Length; } }
-        public bool Waiting { get { return now() < WaitUntil; } }
+        public bool Waiting { get { return tries.Waiting; } }
         public bool CanOk { get { return Now == Step.Choose && digits.Length >= 4 && !Busy; } }
         public bool Setup { get { return Now != Step.Lock; } }
 
@@ -593,7 +639,7 @@ namespace ThermalGuard
             get
             {
                 WaitShown = Waiting;
-                if (WaitShown) return "Too many tries · wait " + Math.Ceiling(WaitUntil - now()).ToString("0") + " s";
+                if (WaitShown) return "Too many tries · wait " + Math.Ceiling(tries.WaitSeconds).ToString("0") + " s";
                 return Title;
             }
         }
@@ -650,7 +696,17 @@ namespace ThermalGuard
         public void Cancel() { if (Setup && !Busy) Done(false); }
 
         /// <summary>For the preview: as after a wrong PIN.</summary>
-        public void ShowWrong(int times) { Wrong = times; Say("Wrong PIN", true); }
+        public void ShowWrong(int times) { while (tries.Wrong < times) tries.Miss(); Say("Wrong PIN", true); }
+
+        /// <summary>A wrong PIN came from the phone: the glass shows it too.</summary>
+        public void PhoneWrong()
+        {
+            if (Now != Step.Lock || Busy) return;
+            digits.Clear();
+            ShakeAt = now();
+            Say("Wrong PIN", true);
+            Fire();
+        }
 
         void Enter()
         {
@@ -694,6 +750,7 @@ namespace ThermalGuard
             digits.Clear();
             if (ok)
             {
+                tries.Clear();
                 if (Now == Step.Lock) { Fire(); Done(true); return; }
                 Now = Step.Choose;
                 Need = 0;
@@ -701,9 +758,8 @@ namespace ThermalGuard
                 Fire();
                 return;
             }
-            Wrong++;
+            tries.Miss();
             ShakeAt = now();
-            if (Wrong % 5 == 0) WaitUntil = now() + 30;
             Say("Wrong PIN", true);
             Fire();
         }

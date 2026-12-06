@@ -30,14 +30,15 @@ namespace ThermalGuard
         const int MaxHead = 8192;
         readonly TcpListener listener;
         readonly byte[] key;
-        readonly Func<string, string, string, DoorReply> handle;
+        readonly Func<string, string, string, string, DoorReply> handle;
         volatile bool closed;
 
         public int Port { get; private set; }
 
         /// <param name="port">0 = any free port (tests)</param>
-        /// <param name="handle">(method, path, query) → reply; runs on the door's thread</param>
-        public Door(int port, string key, Func<string, string, string, DoorReply> handle)
+        /// <param name="handle">(method, path, query, PIN or null) → reply; runs on the door's thread. The PIN comes in an
+        /// X-Pin header, never in the address, and is never written anywhere.</param>
+        public Door(int port, string key, Func<string, string, string, string, DoorReply> handle)
         {
             this.key = Encoding.ASCII.GetBytes(key);
             this.handle = handle;
@@ -178,18 +179,20 @@ namespace ThermalGuard
             string[] lines = head.Split(new[] { "\r\n" }, StringSplitOptions.None);
             string[] first = lines[0].Split(' ');
             if (first.Length != 3 || !first[2].StartsWith("HTTP/1.")) return DoorReply.Error(400, "bad request");
-            string given = null;
+            string given = null, pin = null;
             for (int i = 1; i < lines.Length; i++)
             {
                 int colon = lines[i].IndexOf(':');
-                if (colon > 0 && string.Equals(lines[i].Substring(0, colon).Trim(), "X-Door-Key", StringComparison.OrdinalIgnoreCase))
-                    given = lines[i].Substring(colon + 1).Trim();
+                if (colon <= 0) continue;
+                string name = lines[i].Substring(0, colon).Trim(), value = lines[i].Substring(colon + 1).Trim();
+                if (string.Equals(name, "X-Door-Key", StringComparison.OrdinalIgnoreCase)) given = value;
+                else if (string.Equals(name, "X-Pin", StringComparison.OrdinalIgnoreCase)) pin = value;
             }
             if (given == null || !Same(Encoding.ASCII.GetBytes(given), key)) return DoorReply.Error(401, "key needed");
             string target = first[1];
             int q = target.IndexOf('?');
             string path = q < 0 ? target : target.Substring(0, q), query = q < 0 ? "" : target.Substring(q + 1);
-            try { return handle(first[0], path, query); }
+            try { return handle(first[0], path, query, pin); }
             catch (Exception e) { return DoorReply.Error(500, e.GetType().Name); }
         }
 

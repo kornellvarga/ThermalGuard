@@ -180,6 +180,10 @@ namespace ThermalGuard
         public void ArmLock() { shades.Arm(); }
         public void ShowLock() { shades.Glass(); }
 
+        public Tries Tries { get { return shades.Tries; } }
+        public void PhoneTried(bool right) { shades.PhoneTried(right); }
+        public byte[] Backdrop() { return shades.Backdrop(); }
+
         /// <summary>The right PIN went in since the last call.</summary>
         public bool CollectUnlock() { return shades.CollectUnlock(); }
 

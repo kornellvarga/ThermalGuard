@@ -335,14 +335,60 @@ namespace ThermalGuard
 
         // The phone (through its PC host) asks or tells something. Runs on the door's thread: the work is done on
         // this window's thread, like a click. Not started within 2 s (the widget is busy): dropped, 503 busy.
-        DoorReply OnDoor(string method, string path, string query)
+        DoorReply OnDoor(string method, string path, string query, string pin)
         {
             if (!IsHandleCreated || IsDisposed) return DoorReply.Error(503, "busy");
+            if (path == "/unlock") return method == "POST" ? PhonePin(pin) : DoorReply.Error(405, "POST only");
             return Door.Handoff(a => BeginInvoke(a), () => DoorWork(method, path, query), 2000);
+        }
+
+        // The PIN typed on the phone's glass. Checked here on the door's thread (it takes a tenth of a second on purpose),
+        // with the same count of wrong tries as the pad on the PC.
+        DoorReply PhonePin(string pin)
+        {
+            if (!LockPin.Valid(pin)) return DoorReply.Error(400, "a PIN of 4 to 8 digits");
+            DoorReply first = Door.Handoff(a => BeginInvoke(a), () =>
+                presence.Screen == "locked" ? PinReply("windows")
+                : !presence.Armed ? PinReply("open")
+                : room.Tries.Waiting ? PinReply("wait")
+                : room.Tries.Begin() ? new DoorReply(0, null) : PinReply("busy"), 2000);
+            if (first.Code != 0) return first;
+            bool right = LockPin.Check(pin);
+            return Door.Handoff(a => BeginInvoke(a), () =>
+            {
+                bool opens = right && presence.Armed && presence.Screen != "locked";
+                room.PhoneTried(right);
+                if (!right) { Note("wrong PIN from the phone (" + room.Tries.Wrong + ")"); return PinReply(room.Tries.Waiting ? "wait" : "wrong"); }
+                if (!opens) return PinReply(presence.Armed ? "windows" : "open");
+                presence.PhoneWatches(10);
+                Note(presence.Unlocked("PIN on the phone"));
+                return PinReply("ok");
+            }, 4000);
+        }
+
+        DoorReply PinReply(string result)
+        {
+            return new DoorReply(200, Door.Json(new System.Collections.Generic.Dictionary<string, object>
+            {
+                { "result", result }, { "wait", (int)Math.Ceiling(room.Tries.WaitSeconds) },
+            }));
         }
 
         DoorReply DoorWork(string method, string path, string query)
         {
+            if (path == "/glass")    // the blurred backdrop for the phone's glass, only while the PIN is needed
+            {
+                if (method != "GET") return DoorReply.Error(405, "GET only");
+                byte[] jpg = presence.Armed ? room.Backdrop() : null;
+                return jpg == null ? DoorReply.Error(404, "no glass")
+                    : new DoorReply(200, Door.Json(new System.Collections.Generic.Dictionary<string, object> { { "jpg", Convert.ToBase64String(jpg) } }));
+            }
+            if (path == "/watching")
+            {
+                if (method != "POST") return DoorReply.Error(405, "POST only");
+                presence.PhoneWatches(10);
+                return new DoorReply(200, "{}");
+            }
             if (path == "/status")
                 return method == "GET" ? new DoorReply(200, StatusJson()) : DoorReply.Error(405, "GET only");
             if (path != "/ceiling" && path != "/mute" && path != "/trueaway") return DoorReply.Error(404, "not found");
@@ -403,6 +449,8 @@ namespace ThermalGuard
                 { "trueAway", presence.TrueAway },
                 { "armed", presence.Armed },
                 { "pin", pin },
+                { "pinLength", presence.Armed ? LockPin.Length : 0 },
+                { "pinWait", (int)Math.Ceiling(room.Tries.WaitSeconds) },
                 { "idleSec", idle },
                 { "awaySince", presence.Away ? presence.AwaySince.ToString("HH:mm") : "" },
                 { "note", gov.Error.Length > 0 ? gov.Error : DetailCard.NextLine(gov, s) },

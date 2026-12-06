@@ -41,6 +41,7 @@ namespace ThermalGuard
     /// True away (from the phone): the same as leaving, plus the glass lock armed (with a PIN), no glances and no
     /// camera watch, and the PC kept awake and working. Any return ends it; the phone can switch it off, which
     /// brings the camera checks back but never the desktop: the PIN gate stays.
+    /// The phone's remote view open on the unlocked PC counts as being there: no glances until it closes.
     /// </summary>
     sealed class Presence
     {
@@ -59,7 +60,7 @@ namespace ThermalGuard
         int misses;
         string paused, lastSeen;            // why the last due glance was skipped; what the last glance found
         DateTime lastStep = DateTime.Now;
-        double sinceLook = Never, lastIdle, awayFor, glassFor;
+        double sinceLook = Never, lastIdle, awayFor, glassFor, phoneFor;
         bool locked, weMuted, weBlacked, wePaused, pinNeeded;
         int lightLevel = -1;   // keyboard level to put back, or -1
 
@@ -83,6 +84,7 @@ namespace ThermalGuard
             lastIdle = idle;
             lastStep = DateTime.Now;
             if (Away) awayFor += dt;
+            phoneFor = Math.Max(0, phoneFor - dt);
 
             if (locked) return null;
             if (Glass)
@@ -105,6 +107,8 @@ namespace ThermalGuard
             }
             if (TrueAway) return null;   // never a glance in true away
             if (idle < s.AwayIdleSeconds) { misses = 0; sinceLook = Never; paused = lastSeen = null; return null; }
+
+            if (phoneFor > 0) { misses = 0; sinceLook = Never; paused = "your phone is watching"; return null; }
 
             sinceLook += dt;
             if (sinceLook >= s.AwayLookSeconds && !room.Looking)
@@ -161,7 +165,7 @@ namespace ThermalGuard
         /// <summary>A glance finished (Glance exit codes). Returns a line for the log when something changed.</summary>
         public string Answer(int code)
         {
-            if (!s.PresenceOn || locked || Away || TrueAway) return null;
+            if (!s.PresenceOn || locked || Away || TrueAway || phoneFor > 0) return null;
             if (room.IdleSeconds < s.AwayIdleSeconds) { misses = 0; return null; }   // came back during the glance
             lastSeen = code == Glance.Face ? "saw you" : code == Glance.Dark ? "too dark" : code == Glance.Busy ? "camera busy"
                      : code == Glance.Failed ? "glance failed" : "nobody";
@@ -252,6 +256,9 @@ namespace ThermalGuard
             lastIdle = room.IdleSeconds;
             return "true away (" + why + "): " + what + ", camera checks off" + (pinNeeded ? ", glass lock armed" : ", no PIN set");
         }
+
+        /// <summary>The phone shows this PC right now (its host says so every few seconds): you are using it from there.</summary>
+        public void PhoneWatches(double seconds) { phoneFor = Math.Max(phoneFor, seconds); }
 
         /// <summary>The right PIN (or Windows unlocked): the glass goes and everything comes back as on any return.</summary>
         public string Unlocked(string how)

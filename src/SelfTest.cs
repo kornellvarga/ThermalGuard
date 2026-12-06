@@ -442,13 +442,48 @@ namespace ThermalGuard
             Check("True away while locked, away check on: Windows unlock ends it", !d.P.TrueAway && !d.R.Awake && !d.R.Mute
                 && d.R.Lit == 2 && !d.P.Away && d.R.Looks == 0, d);
 
+            // P1. Unlocked from the phone while away: the phone watching means no glances; once it closes, away again.
+            d = new Day(pin: true); d.Note(d.P.SetTrueAway(true, "phone")); d.Pass(60, Glance.NoFace);
+            d.P.PhoneWatches(10); d.Note(d.P.Unlocked("PIN on the phone"));
+            bool opened = !d.P.Away && !d.R.ScreenIsOff && !d.R.Mute;
+            for (int i = 0; i < 60; i++) { d.P.PhoneWatches(10); d.Pass(4, Glance.NoFace); }
+            bool stayed = !d.P.Away && d.R.Looks == 0;
+            d.Pass(60, Glance.NoFace);
+            Check("Phone unlocks and watches: no glances meanwhile; closed, the PC goes dark and locks again", opened && stayed
+                && d.P.Away && d.R.ScreenIsOff && d.R.Armed, d);
+
+            // P2. The phone watching never opens or holds up the lock itself.
+            d = new Day(pin: true); d.Note(d.P.SetTrueAway(true, "phone"));
+            for (int i = 0; i < 10; i++) { d.P.PhoneWatches(10); d.Pass(4, Glance.Face); }
+            Check("Phone watching a locked PC: stays locked and dark", d.P.Armed && d.R.ScreenIsOff && d.P.TrueAway, d);
+
+            // P3. Wrong PINs: phone and pad count together, 30 s after every fifth, one check at a time.
+            {
+                double t = 0;
+                var tries = new Tries(() => t);
+                var pad = new Pad(Pad.Step.Lock, 4, () => t, a => a(), tries);
+                for (int i = 0; i < 3; i++) { tries.Begin(); tries.End(false); }
+                bool one = tries.Begin() && !tries.Begin();
+                tries.End(false);
+                bool four = pad.Wrong == 4 && !pad.Waiting;
+                tries.Miss();
+                var later = new Pad(Pad.Step.Lock, 4, () => t, a => a(), tries);   // the glass went dark and came back
+                bool waits = pad.Waiting && later.Waiting && Math.Abs(tries.WaitSeconds - 30) < 0.01;
+                t = 31;
+                bool over = !later.Waiting && later.Wrong == 5;
+                tries.Begin(); tries.End(true);
+                Check("Wrong PINs: phone and PC count together, wait after the fifth, the right one clears", one && four && waits && over
+                    && tries.Wrong == 0, "   one at a time " + one + ", four " + four + ", waits " + waits + ", over " + over);
+            }
+
             // The door: the phone's way in (through host.py). A door on a free port with a stand-in widget behind it.
             {
                 int calls = 0;
-                using (var door = new Door(0, "k3y", (meth, where, q) =>
+                using (var door = new Door(0, "k3y", (meth, where, q, pin) =>
                 {
                     calls++;
                     if (where == "/status") return new DoorReply(200, "{\"ok\":true}");
+                    if (where == "/unlock") return new DoorReply(200, "{\"pin\":\"" + (pin ?? "none") + "\"}");
                     if (where == "/ceiling") return new DoorReply(Door.Param(q, "to") == "turbo" ? 200 : 400, "{\"to\":\"" + Door.Param(q, "to") + "\"}");
                     return new DoorReply(404, "{\"error\":\"not found\"}");
                 }))
@@ -462,6 +497,11 @@ namespace ThermalGuard
                     string huge = Ask(door.Port, "GET /" + new string('x', 9000) + " HTTP/1.1\r\nX-Door-Key: k3y\r\n\r\n");
                     string other = Ask(door.Port, "GET /x HTTP/1.1\r\nX-Door-Key: k3y\r\n\r\n");
                     string again = Ask(door.Port, "GET /status HTTP/1.1\r\nX-Door-Key: k3y\r\n\r\n");
+                    string pinned = Ask(door.Port, "POST /unlock HTTP/1.1\r\nX-Door-Key: k3y\r\nX-Pin: 2580\r\n\r\n");
+                    string pinNoKey = Ask(door.Port, "POST /unlock HTTP/1.1\r\nX-Pin: 2580\r\n\r\n");
+                    calls -= 1;
+                    Check("Door: a PIN from the phone arrives, only with the key", pinned.EndsWith("{\"pin\":\"2580\"}")
+                        && pinNoKey.StartsWith("HTTP/1.1 401"), "   with key " + pinned.Split('\r')[0] + ", without " + pinNoKey.Split('\r')[0]);
                     var story = new StringBuilder();
                     foreach (var ans in new[] { noKey, wrongKey, ok, bad, good, huge, other, again })
                         story.AppendLine("   " + (ans.Length == 0 ? "(hung up)" : ans.Split('\r')[0] + " ... " + ans.Substring(ans.LastIndexOf('\n') + 1)));

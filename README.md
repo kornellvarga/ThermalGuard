@@ -118,7 +118,7 @@ glass keys. Type the PIN on the keyboard (digits, Backspace, Esc clears) or clic
   brings it back.
 - **Lock now** (right-click > Glass lock) puts it up at once.
 - What it keeps of your screens: a 1/16-size blurred copy of each, in memory only, taken when the screens go
-  black and dropped with the glass. Drawing the glass takes about 0.1-0.2 s per screen, off the UI thread.
+  black and dropped with the glass. The phone's glass gets the main screen's, blurred further. Drawing the glass takes about 0.1-0.2 s per screen, off the UI thread.
 - Hover card: the Lock line says "after 20 s away", "right away when you leave", "arms in 12 s", "armed", or
   "set a PIN".
 
@@ -139,7 +139,15 @@ request needs the key in `%LOCALAPPDATA%\ThermalGuard\door.key` (made on first s
   awake so your work goes on. A touch still brings the glass up. It ends on any return (the PIN, Windows unlocked,
   or a touch when no PIN is set), whether the away check is on or off; while Windows is locked it mutes the sound and
   turns the keyboard light off, and the camera never glances. Switched off from the phone, the camera checks come back and the PIN stays
-  needed: the phone can lock more, never less.
+  needed: without the PIN the phone can lock more, never less.
+- `POST /unlock` with the PIN in an `X-Pin` header: the same check as on the glass, answered with `result` (`ok`,
+  `wrong`, `wait`, `open`, `windows` when Windows itself is locked, `busy`) and `wait` in seconds. The right PIN
+  brings everything back as if typed on the PC. Wrong ones count together with the PC's (five = 30 s wait). The PIN
+  is never stored or logged.
+- `GET /glass`: the blurred backdrop (`jpg`, base64) for the phone's own glass, only while the PIN is needed.
+  `/status` then also tells the PIN's length (`pinLength`) and the wait (`pinWait`).
+- `POST /watching`: the phone shows this PC right now. For 10 s that counts as you being there, so no glances; when
+  it stops, the away check goes on as usual. It never opens or delays a lock that is already armed.
 
 ## How it talks to the laptop
 
@@ -181,7 +189,8 @@ Stop the running widget first (the exe is locked while it runs).
   3 min, dark again after a minute, Windows unlock, lock off or no PIN, right away, lock now), true away (10: from
   present, no camera while on, the PIN ends it, switched off from the phone, off while the glass is up, no PIN,
   away check off, and while Windows is locked with the away check off, switched on, or on) and the phone's door
-  (key, requests, junk; a request not started in time is dropped). Touches no hardware; exit
+  (key, requests, junk; a request not started in time is dropped; the PIN only with the key), and unlocking from the
+  phone (3: unlocked and watching, watching a locked PC, wrong PINs counted together). Touches no hardware; exit
   code 0 = all passed.
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
   missing, 4 error. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`

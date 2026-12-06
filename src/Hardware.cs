@@ -35,6 +35,7 @@ namespace ThermalGuard
         const uint DEVS = 0x53564544, DSTS = 0x53545344, IoctlCode = 0x0022240C;
         const uint ThermalPolicy = 0x00120075, CpuTemp = 0x00120094;
         const uint CpuFan = 0x00110013, GpuFan = 0x00110014, MidFan = 0x00110031;
+        const uint GpuFanCurve = 0x00110025;   // 8 temperatures, then 8 speeds in %
         static readonly IntPtr Invalid = new IntPtr(-1);
 
         IntPtr handle = Invalid;
@@ -109,6 +110,40 @@ namespace ThermalGuard
             if (ReadOnly) return true;
             uint r;
             return Call(DEVS, ThermalPolicy, Levels.ToAsus(level), out r) && r == 1;
+        }
+
+        bool WriteGpuCurve(byte[] curve)
+        {
+            if (!Open()) return false;
+            var b = new byte[12 + 16];
+            Put(b, 0, DEVS); Put(b, 4, 4 + 16); Put(b, 8, GpuFanCurve);
+            Array.Copy(curve, 0, b, 12, 16);
+            var o = new byte[16];
+            uint returned;
+            if (!DeviceIoControl(handle, IoctlCode, b, (uint)b.Length, o, 16, out returned, IntPtr.Zero)) { Dispose(); return false; }
+            return BitConverter.ToUInt32(o, 0) == 1;
+        }
+
+        /// <summary>Holds the GPU fan at one speed (0 = stopped). A mode change can undo it: send it again after every SetLevel.</summary>
+        public bool GpuFanAt(int percent)
+        {
+            if (ReadOnly) return true;
+            byte p = (byte)Math.Max(0, Math.Min(100, percent));
+            // Flat up to 90 degrees. The last point is the firmware's own way out if this program is gone and it gets that hot.
+            return WriteGpuCurve(new byte[] { 30, 40, 50, 60, 70, 80, 90, 98, p, p, p, p, p, p, p, Math.Max(p, (byte)36) });
+        }
+
+        /// <summary>The GPU fan back on ASUS's own curve for this mode (the driver always reads back the stock curve, not ours).</summary>
+        public bool GpuFanAuto(Level level)
+        {
+            if (ReadOnly) return true;
+            uint first;
+            uint which = level == Level.Silent ? 1u : level == Level.Turbo ? 2u : 0u;
+            if (!Call(DSTS, GpuFanCurve, which, out first)) return false;
+            var stock = (byte[])outBuf.Clone();
+            bool sane = stock[7] >= 60 && stock[7] <= 110 && stock[15] >= 20 && stock[15] <= 100;
+            if (!sane) stock = new byte[] { 50, 62, 66, 70, 74, 78, 82, 86, 1, 13, 20, 30, 36, 40, 48, 61 };   // this model's Performance curve
+            return WriteGpuCurve(stock);
         }
 
         public void Dispose()

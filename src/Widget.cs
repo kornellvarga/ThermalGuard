@@ -643,6 +643,24 @@ namespace ThermalGuard
             var upTurbo = new ToolStripMenuItem("Auto, up to Turbo");
             var upPerf = new ToolStripMenuItem("Auto, up to Performance");
             var silent = new ToolStripMenuItem("Silent only");
+            var fan = new ToolStripMenuItem("GPU fan");
+            var fanAuto = new ToolStripMenuItem("Automatic");
+            var fanOff = new ToolStripMenuItem("Off");
+            var fanSet = new ToolStripMenuItem("Set speed…");
+            fanAuto.Click += (o, e) => SetFan(-1);
+            fanOff.Click += (o, e) => SetFan(0);
+            fanSet.Click += (o, e) => ShowFanSlider();
+            fan.DropDownItems.Add(fanAuto); fan.DropDownItems.Add(fanOff); fan.DropDownItems.Add(fanSet);
+            fan.DropDown.Renderer = m.Renderer;
+            ((ToolStripDropDownMenu)fan.DropDown).ShowImageMargin = false;
+            ((ToolStripDropDownMenu)fan.DropDown).ShowCheckMargin = true;
+            fan.DropDownOpening += (o, e) =>
+            {
+                fanAuto.Checked = s.GpuFan < 0;
+                fanOff.Checked = s.GpuFan == 0;
+                fanSet.Checked = s.GpuFan > 0;
+                fanSet.Text = s.GpuFan > 0 ? "Set speed… (" + s.GpuFan + " %)" : "Set speed…";
+            };
             var onTop = new ToolStripMenuItem("Always on top");
             var start = new ToolStripMenuItem("Start with Windows");
             var away = new ToolStripMenuItem("Away check (screen, sound, light off)");
@@ -714,6 +732,8 @@ namespace ThermalGuard
             away.Click += (o, e) => { s.PresenceOn = !s.PresenceOn; s.Save(); Step(); };
             m.Items.Add(upTurbo); m.Items.Add(upPerf); m.Items.Add(silent);
             m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(fan);
+            m.Items.Add(new ToolStripSeparator());
             m.Items.Add(away); m.Items.Add(video); m.Items.Add(glass); m.Items.Add(onTop); m.Items.Add(start);
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Open log folder", null, (o, e) => { Directory.CreateDirectory(Log.Folder); Process.Start("explorer.exe", "\"" + Log.Folder + "\""); });
@@ -731,6 +751,26 @@ namespace ThermalGuard
                 video.Enabled = s.PresenceOn;
             };
             return m;
+        }
+
+        void SetFan(int percent)
+        {
+            s.GpuFan = percent;
+            s.Save();
+            gov.ApplyFan();
+            Render();
+        }
+
+        FanSlider slider;
+
+        void ShowFanSlider()
+        {
+            if (slider == null || slider.IsDisposed) slider = new FanSlider(() => s.GpuFan, SetFan, () => asus.FanRpm(1));
+            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            slider.Location = new Point(Math.Max(wa.Left, Math.Min(Left, wa.Right - slider.Width)),
+                Math.Max(wa.Top, Math.Min(Top - slider.Height - Px(8), wa.Bottom - slider.Height)));
+            slider.Show();
+            slider.Activate();
         }
 
         void SetPin() { room.SetupPin(line => Note(line)); }
@@ -759,6 +799,7 @@ namespace ThermalGuard
             timer.Stop();
             presenceTimer.Stop();
             Note(presence.Release());
+            gov.ReleaseFan("closing");      // nothing watches the heat any more
             if (e.CloseReason == CloseReason.UserClosing && asus.SetLevel(Level.Silent)) Log.Event(gov, "closed, Silent");
             s.Save();
             detail.Close();
@@ -828,7 +869,7 @@ namespace ThermalGuard
                 x = 52;
                 x = Part(gr, "cpu " + Rpm(g.FanCpu), Stopped(g.FanCpu, g) ? Look.Warn : Look.Text, x, y);
                 x = Part(gr, " · ", Look.Dim, x, y);
-                x = Part(gr, "gpu " + Rpm(g.FanGpu), Stopped(g.FanGpu, g) ? Look.Warn : Look.Text, x, y);
+                x = Part(gr, "gpu " + (g.FanHeld == 0 && g.FanGpu == 0 ? "off" : Rpm(g.FanGpu)), g.FanHeld != 0 && Stopped(g.FanGpu, g) ? Look.Warn : Look.Text, x, y);
                 x = Part(gr, " · ", Look.Dim, x, y);
                 Part(gr, "mid " + Rpm(g.FanMid), Stopped(g.FanMid, g) ? Look.Warn : Look.Text, x, y);
 

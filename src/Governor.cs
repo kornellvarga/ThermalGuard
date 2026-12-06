@@ -26,6 +26,11 @@ namespace ThermalGuard
 
         double cpu8, cpu30, cpu60, gpu8, gpu30;
         bool primed, gpuAwake;
+
+        /// <summary>The speed the GPU fan is held at now, in % (0 = stopped), or -1: automatic.</summary>
+        public int FanHeld { get; private set; } = -1;
+        bool fanTouched;                     // we wrote a curve: after a mode change write the right one again
+        double sinceFan;
         double sinceDown, calm, sinceAssert = 0;
 
         public Governor(Settings settings, Asus asus) { s = settings; this.asus = asus; }
@@ -74,7 +79,39 @@ namespace ThermalGuard
             Log.Event(this, "fn+f5 " + Levels.Name(level));
         }
 
-        public void Reassert() { asus.SetLevel(Current); sinceAssert = 0; }
+        public void Reassert() { asus.SetLevel(Current); HoldFan(); sinceAssert = 0; }
+
+        /// <summary>After a mode change: the fan setting again, or ASUS's curve for the new mode.</summary>
+        void HoldFan()
+        {
+            if (!fanTouched) return;
+            sinceFan = 0;
+            if (!(FanHeld >= 0 ? asus.GpuFanAt(FanHeld) : asus.GpuFanAuto(Current))) Error = "The ASUS driver refused the GPU fan speed";
+        }
+
+        /// <summary>The GPU fan back to automatic (chosen, no temperature, closing).</summary>
+        public void ReleaseFan(string why)
+        {
+            if (FanHeld < 0) return;
+            if (!asus.GpuFanAuto(Current)) { Error = "The ASUS driver refused the GPU fan speed"; return; }   // again next tick
+            FanHeld = -1;
+            Log.Event(this, "gpu fan automatic (" + why + ")");
+        }
+
+        /// <summary>Puts the GPU fan setting in force, in every mode. The heat rules switch modes as always.</summary>
+        public void ApplyFan()
+        {
+            if (s.GpuFan < 0) { ReleaseFan("chosen"); return; }
+            if (FanHeld != s.GpuFan)
+            {
+                if (!asus.GpuFanAt(s.GpuFan)) { Error = "The ASUS driver refused the GPU fan speed"; return; }
+                FanHeld = s.GpuFan;
+                fanTouched = true;
+                sinceFan = 0;
+                Log.Event(this, FanHeld == 0 ? "gpu fan off" : "gpu fan held at " + FanHeld + " %");
+            }
+            else if (FanHeld == 0 && FanGpu > 0 && sinceFan >= 60) HoldFan();   // something put the curve back (Armoury Crate, Fn+F5)
+        }
 
         /// <summary>Snapshot mode only: show a state without reaching it.</summary>
         public void Pretend(Level level, double budgetSeconds) { Current = level; BudgetUsed = budgetSeconds; }
@@ -97,6 +134,7 @@ namespace ThermalGuard
             if (Cpu <= 0)
             {
                 Error = asus.Ready ? "No CPU temperature from the ASUS driver" : "ASUS driver not reachable";
+                ReleaseFan("no temperature");
                 return;                         // never switch blind
             }
             Error = "";
@@ -116,6 +154,8 @@ namespace ThermalGuard
             BudgetUsed = Math.Max(0, Math.Min(BudgetSeconds, BudgetUsed));
             sinceDown += dt;
             sinceAssert += dt;
+            sinceFan += dt;
+            ApplyFan();
 
             Level top = Top;
             if (gpu8 >= s.EmergencyGpu && Current != Level.Silent)
@@ -169,6 +209,7 @@ namespace ThermalGuard
                 return;                                  // try again next tick
             }
             Current = to;
+            HoldFan();
             sinceAssert = 0;
             if (down) sinceDown = 0;
             LastSwitchTime = DateTime.Now;

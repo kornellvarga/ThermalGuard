@@ -35,6 +35,11 @@ Other ASUS laptops with the ASUS System Control Interface driver will likely wor
 5. On battery the max is Performance. Armoury Crate re-applies its own mode after sleep or a power change;
    the widget puts its mode back 5 s and 20 s later, and re-sends it every 5 min anyway.
 
+6. **GPU fan** (right-click): automatic, off, or held at a speed you pick with a slider that shows the real rpm
+   (`GpuFan=Auto`, `0` to `100`). For a failing or loud fan. It holds in every mode, and the rules above keep switching
+   modes by heat. The fan goes back to automatic without a CPU temperature and on closing. The curve sent to the firmware
+   (`0x00110025`) is flat up to 90 °C and at least 36 % at 98 °C, as a way out if the widget crashes (not tested that hot).
+
 These are first values, not measured limits. The log (`%LOCALAPPDATA%\ThermalGuard\logs\<date>.csv`, a row every
 5 s, written straight to disk, 14 days kept) is there so the next shutdown, if any, shows what led to it.
 Tune from that.

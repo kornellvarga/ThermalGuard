@@ -31,6 +31,9 @@ namespace ThermalGuard
         public double CalmCpu = 95, CalmGpu = 80, CalmSeconds = 60;
         public double StepUpDelaySeconds = 120;
 
+        // GPU fan: -1 automatic, 0 off, else held at this % (a failing fan, or one that is too loud).
+        public int GpuFan = -1;
+
         // Away detection: screen, sound and keyboard light off while nobody is at the laptop.
         public bool PresenceOn = true;
         public double AwayIdleSeconds = 10;       // no input this long before the first glance
@@ -111,6 +114,12 @@ namespace ThermalGuard
             Num(v, "CalmCpu", ref CalmCpu, 30, 110); Num(v, "CalmGpu", ref CalmGpu, 30, 110);
             Num(v, "CalmSeconds", ref CalmSeconds, 5, 3600);
             Num(v, "StepUpDelaySeconds", ref StepUpDelaySeconds, 0, 3600);
+            if (v.TryGetValue("GpuFan", out t))
+            {
+                int fan;
+                if (t.Trim().ToLowerInvariant() == "auto") GpuFan = -1;
+                else if (int.TryParse(t.Trim(), out fan) && fan >= 0 && fan <= 100) GpuFan = fan;
+            }
             if (v.TryGetValue("AwayCheck", out t)) PresenceOn = t.Trim().ToLowerInvariant() != "false";
             Num(v, "AwayIdleSeconds", ref AwayIdleSeconds, 5, 7200);
             Num(v, "AwayLookSeconds", ref AwayLookSeconds, 5, 600);
@@ -175,6 +184,9 @@ namespace ThermalGuard
             b.AppendLine("CalmGpu=" + CalmGpu.ToString(ci));
             b.AppendLine("CalmSeconds=" + CalmSeconds.ToString(ci));
             b.AppendLine("StepUpDelaySeconds=" + StepUpDelaySeconds.ToString(ci));
+            b.AppendLine();
+            b.AppendLine("# GPU fan: Auto, or held at this speed in % in every mode (0 = off). The limits above still switch modes.");
+            b.AppendLine("GpuFan=" + (GpuFan < 0 ? "Auto" : GpuFan.ToString(ci)));
             b.AppendLine();
             b.AppendLine("# Away check: after AwayIdleSeconds without keyboard or mouse input, one webcam glance every AwayLookSeconds");
             b.AppendLine("# (the picture is never saved or sent). AwayMisses glances in a row without a face: sound muted, keyboard");

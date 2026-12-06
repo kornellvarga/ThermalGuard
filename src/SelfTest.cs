@@ -18,6 +18,8 @@ namespace ThermalGuard
             public readonly List<string> Switches = new List<string>();
             readonly Settings s = new Settings();
 
+            public Run Fan(int percent) { s.GpuFan = percent; return this; }
+
             public Run(Level start, Level max = Level.Turbo)
             {
                 s.Ceiling = max;
@@ -207,6 +209,23 @@ namespace ThermalGuard
             r = new Run(Level.Turbo).Hold(10, 80, 60, true);
             Check("On battery Turbo drops to Performance", r.Switches.Count == 1
                 && r.Switches[0].Contains("Turbo → Performance") && r.Switches[0].Contains("battery"), r);
+
+            // 8b. GPU fan off or held: the modes keep following the heat, the fan setting stays through every switch.
+            r = new Run(Level.Silent).Fan(0).Hold(5 * 60, 70, 55);
+            Check("GPU fan off: still climbs to Turbo, fan stays off", r.G.Current == Level.Turbo && r.G.FanHeld == 0, r);
+            r.Hold(3 * 60, 80, 88);
+            Check("GPU fan off: GPU 88 steps down to Silent, fan stays off", r.G.Current == Level.Silent && r.G.FanHeld == 0, r);
+            r = new Run(Level.Turbo).Fan(0).Hold(10, 70, 55).Hold(40, 80, 95);
+            Check("GPU fan off: GPU 95 is an emergency, Silent at once", r.G.Current == Level.Silent
+                && r.Switches[0].Contains("emergency") && r.G.FanHeld == 0, r);
+            r.Fan(35).Hold(2, 70, 55);
+            bool held35 = r.G.FanHeld == 35;
+            r.Hold(2, -1, 55);
+            bool blind = r.G.FanHeld == -1;
+            r.Hold(2, 70, 55);
+            Check("GPU fan held at 35 %: automatic without a CPU temperature, then held again", held35 && blind && r.G.FanHeld == 35, r);
+            r.Fan(-1).Hold(2, 70, 55);
+            Check("GPU fan back to automatic", r.G.FanHeld == -1, r);
 
             // 9. Sleeping GPU (reads 0) never blocks Turbo.
             r = new Run(Level.Silent).Hold(5 * 60, 80, 0);

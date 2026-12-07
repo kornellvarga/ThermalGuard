@@ -306,7 +306,9 @@ namespace ThermalGuard
             Level start = ArmouryCrate.ToLevel(battery ? lastAcModeDc : lastAcModeAc) ?? Level.Performance;
             if (start > s.Ceiling) start = s.Ceiling;
             if (battery && start > Level.Performance) start = Level.Performance;
-            gov.Start(start, battery);
+            bool afterCut = live && File.Exists(Settings.RunningFile);
+            if (live) try { Directory.CreateDirectory(Settings.Folder); File.WriteAllText(Settings.RunningFile, ""); } catch { }
+            gov.Start(start, battery, afterCut);
             gov.Tick(0.01, battery);
 
             Rectangle wa = Screen.PrimaryScreen.WorkingArea;
@@ -849,6 +851,7 @@ namespace ThermalGuard
             Note(presence.Release());
             gov.ReleaseFan("closing");      // nothing watches the heat any more
             if (e.CloseReason == CloseReason.UserClosing && asus.SetLevel(Level.Silent)) Log.Event(gov, "closed, Silent");
+            try { File.Delete(Settings.RunningFile); } catch { }
             s.Save();
             detail.Close();
             base.OnFormClosing(e);

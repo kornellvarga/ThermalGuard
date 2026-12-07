@@ -26,8 +26,10 @@ Other ASUS laptops with the ASUS System Control Interface driver will likely wor
 ## Rules (defaults; edit `%LOCALAPPDATA%\ThermalGuard\settings.ini`, applied within 2 s)
 
 1. **Turbo budget**: Turbo may run hot (CPU 30 s avg >= 93 °C or GPU >= 80 °C) for 20 min in a row. Then
-   Performance until the budget is back under 25 % (it recovers 2x faster than it fills: about 7.5 min).
-2. **GPU limits** (the side with the dead fan): GPU 30 s avg >= 86 °C, one mode down. GPU 8 s avg >= 90 °C,
+   Performance until the budget is back under 25 % (15 min of cool). A hot GPU fills it in every mode, and it
+   recovers only while cool. Into Turbo only with CPU 60 s avg <= 88 °C and GPU <= 75 °C. After a sudden shutdown
+   the widget starts in Silent with the budget full.
+2. **GPU limits** (the side with the dead fan): GPU 30 s avg >= 82 °C, one mode down. GPU 8 s avg >= 90 °C,
    Silent at once.
 3. **CPU limit**: outside Turbo, CPU 60 s avg >= 99 °C, one mode down. In Turbo this CPU sits near 100 °C by
    design (it throttles itself), so there the budget covers it.

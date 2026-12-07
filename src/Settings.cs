@@ -21,14 +21,15 @@ namespace ThermalGuard
         // Turbo budget: Turbo may run hot this long in one go, then Performance until the budget has recovered.
         public double BudgetMinutes = 20;
         public double BudgetResumeShare = 0.25;
-        public double BudgetRecoverySpeed = 2;
+        public double BudgetRecoverySpeed = 1;
         public double HotCpu = 93, HotGpu = 80;
 
         // Temperature limits
-        public double StepDownGpu = 86;      // 30 s average: one mode down
+        public double StepDownGpu = 82;      // 30 s average: one mode down
         public double EmergencyGpu = 90;     // 8 s average: Silent at once
         public double StepDownCpu = 99;      // 60 s average, outside Turbo: one mode down
-        public double CalmCpu = 95, CalmGpu = 80, CalmSeconds = 60;
+        public double CalmCpu = 95, CalmGpu = 75, CalmSeconds = 120;
+        public double TurboCalmCpu = 88;     // and into Turbo only with the CPU this cool
         public double StepUpDelaySeconds = 120;
 
         // GPU fan: -1 automatic, 0 off, else held at this % (a failing fan, or one that is too loud).
@@ -55,6 +56,8 @@ namespace ThermalGuard
             }
         }
         public static string FilePath { get { return Path.Combine(Folder, "settings.ini"); } }
+        /// <summary>There while the widget runs; still there at the next start = the laptop (or the widget) ended suddenly.</summary>
+        public static string RunningFile { get { return Path.Combine(Folder, "running"); } }
         public static string PausedMediaFile { get { return Path.Combine(Folder, "paused-media.txt"); } }
 
         public DateTime LoadedStamp;
@@ -112,6 +115,7 @@ namespace ThermalGuard
             Num(v, "EmergencyGpu", ref EmergencyGpu, 40, 110);
             Num(v, "StepDownCpu", ref StepDownCpu, 40, 110);
             Num(v, "CalmCpu", ref CalmCpu, 30, 110); Num(v, "CalmGpu", ref CalmGpu, 30, 110);
+            Num(v, "TurboCalmCpu", ref TurboCalmCpu, 30, 110);
             Num(v, "CalmSeconds", ref CalmSeconds, 5, 3600);
             Num(v, "StepUpDelaySeconds", ref StepUpDelaySeconds, 0, 3600);
             if (v.TryGetValue("GpuFan", out t))
@@ -163,8 +167,8 @@ namespace ThermalGuard
             b.AppendLine("DoorPort=" + DoorPort.ToString(ci));
             b.AppendLine();
             b.AppendLine("# Turbo budget: Turbo may run hot (CPU >= HotCpu or GPU >= HotGpu) for this many minutes in a row,");
-            b.AppendLine("# then Performance until the budget is back under TurboResumeShare. Outside Turbo it recovers");
-            b.AppendLine("# BudgetRecoverySpeed times faster than it fills. The crashes so far came after 55 and 110 min of Turbo.");
+            b.AppendLine("# then Performance until the budget is back under TurboResumeShare. A hot GPU fills it in every mode; it");
+            b.AppendLine("# recovers only while cool, outside Turbo at BudgetRecoverySpeed. After a sudden shutdown it starts full.");
             b.AppendLine("TurboBudgetMinutes=" + BudgetMinutes.ToString(ci));
             b.AppendLine("TurboResumeShare=" + BudgetResumeShare.ToString(ci));
             b.AppendLine("BudgetRecoverySpeed=" + BudgetRecoverySpeed.ToString(ci));
@@ -179,8 +183,9 @@ namespace ThermalGuard
             b.AppendLine("StepDownCpu=" + StepDownCpu.ToString(ci));
             b.AppendLine();
             b.AppendLine("# Back up one mode when CPU <= CalmCpu and GPU <= CalmGpu for CalmSeconds,");
-            b.AppendLine("# and at least StepUpDelaySeconds after the last step down.");
+            b.AppendLine("# and at least StepUpDelaySeconds after the last step down. Into Turbo only with CPU <= TurboCalmCpu.");
             b.AppendLine("CalmCpu=" + CalmCpu.ToString(ci));
+            b.AppendLine("TurboCalmCpu=" + TurboCalmCpu.ToString(ci));
             b.AppendLine("CalmGpu=" + CalmGpu.ToString(ci));
             b.AppendLine("CalmSeconds=" + CalmSeconds.ToString(ci));
             b.AppendLine("StepUpDelaySeconds=" + StepUpDelaySeconds.ToString(ci));

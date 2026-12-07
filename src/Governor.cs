@@ -55,15 +55,16 @@ namespace ThermalGuard
             }
         }
 
-        public void Start(Level level, bool onBattery)
+        public void Start(Level level, bool onBattery, bool afterCut = false)
         {
             OnBattery = onBattery;
+            if (afterCut) { level = Level.Silent; BudgetUsed = BudgetSeconds; }   // the laptop just cut out: cool down first
             Current = level;
             asus.SetLevel(level);
             sinceDown = s.StepUpDelaySeconds;
             LastSwitchTime = DateTime.Now;
             LastSwitch = "started in " + Levels.Name(level);
-            Log.Event(this, "start " + Levels.Name(level));
+            Log.Event(this, "start " + Levels.Name(level) + (afterCut ? " (after a sudden end)" : ""));
         }
 
         /// <summary>Fn+F5 or the Armoury Crate app changed the mode: it is applied already, and it becomes the new max.</summary>
@@ -147,10 +148,11 @@ namespace ThermalGuard
             }
             else { gpuAwake = false; gpu8 = gpu30 = 0; }   // asleep GPU makes no heat
 
-            // Turbo budget: fills while Turbo runs hot, drains otherwise (faster outside Turbo).
-            bool hot = cpu30 >= s.HotCpu || gpu30 >= s.HotGpu;
-            if (Current == Level.Turbo && hot) BudgetUsed += dt;
-            else BudgetUsed -= dt * (Current == Level.Turbo ? 1 : s.BudgetRecoverySpeed);
+            // Turbo budget: fills while Turbo runs hot or the GPU is hot in any mode (the heat stays in the laptop),
+            // holds while only the CPU is hot in a lower mode, drains while it is cool.
+            bool gpuHot = gpu30 >= s.HotGpu, cpuHot = cpu30 >= s.HotCpu;
+            if (gpuHot || (cpuHot && Current == Level.Turbo)) BudgetUsed += dt;
+            else if (!cpuHot) BudgetUsed -= dt * (Current == Level.Turbo ? 1 : s.BudgetRecoverySpeed);
             BudgetUsed = Math.Max(0, Math.Min(BudgetSeconds, BudgetUsed));
             sinceDown += dt;
             sinceAssert += dt;
@@ -187,7 +189,7 @@ namespace ThermalGuard
             if (Current < top && calm >= s.CalmSeconds && sinceDown >= s.StepUpDelaySeconds)
             {
                 Level next = Current + 1;
-                if (next != Level.Turbo || BudgetUsed <= BudgetSeconds * s.BudgetResumeShare)
+                if (next != Level.Turbo || (cpu60 <= s.TurboCalmCpu && BudgetUsed <= BudgetSeconds * s.BudgetResumeShare))
                 {
                     Switch(next, "cool again", false);
                     calm = 0;

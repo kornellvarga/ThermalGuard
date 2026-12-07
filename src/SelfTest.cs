@@ -20,12 +20,12 @@ namespace ThermalGuard
 
             public Run Fan(int percent) { s.GpuFan = percent; return this; }
 
-            public Run(Level start, Level max = Level.Turbo)
+            public Run(Level start, Level max = Level.Turbo, bool afterCut = false)
             {
                 s.Ceiling = max;
                 var asus = new Asus { ReadOnly = true };
                 G = new Governor(s, asus);
-                G.Start(start, false);
+                G.Start(start, false, afterCut);
             }
 
             /// <summary>Holds the given heat for the given seconds, 2 s steps; records every switch.</summary>
@@ -47,7 +47,7 @@ namespace ThermalGuard
             {
                 for (double t = 0; t < seconds; t += 2)
                 {
-                    if (G.Current == Level.Turbo) Hold(2, 96, 82);
+                    if (G.Current == Level.Turbo) Hold(2, 96, 81);
                     else if (G.Current == Level.Performance) Hold(2, 91, 78);
                     else Hold(2, 86, 74);
                 }
@@ -170,12 +170,31 @@ namespace ThermalGuard
         {
             Log.Enabled = false;
 
-            // 1. Heavy load, GPU under its limits: the Turbo budget runs out after 20 min, Performance, then
-            //    Turbo again once the budget is back under 25 % (about 7.5 min later), while still busy.
-            var r = new Run(Level.Turbo).Busy(40 * 60);
-            Check("Hot Turbo leaves at 20 min and returns about 8 min later", r.Switches.Count >= 2
-                && r.Switches[0].Contains("Turbo → Performance") && Near(r.Switches[0], 20, 0.2)
-                && r.Switches[1].Contains("Performance → Turbo") && Near(r.Switches[1], 27.5, 1.2), r);
+            // 1. Heavy load, GPU just under its limit: the Turbo budget runs out after 20 min, then Performance for as
+            //    long as it stays busy; Turbo again only once the load is gone.
+            var r = new Run(Level.Turbo).Busy(60 * 60);
+            bool stayedOut = r.Switches.Count == 1 && r.Switches[0].Contains("Turbo → Performance") && Near(r.Switches[0], 20, 0.5);
+            r.Hold(10 * 60, 70, 60);
+            Check("Hot Turbo leaves at 20 min, stays out while busy, returns once cool", stayedOut && r.G.Current == Level.Turbo, r);
+
+            // 1b. 7 Dec 2026, the readings before the sudden shutdowns.
+            r = new Run(Level.Performance).Hold(30 * 60, 95, 74);
+            Check("7 Dec 22:00: a CPU at 95 is not cool, no Turbo", r.Switches.Count == 0, r);
+            r = new Run(Level.Turbo).Hold(60, 85, 70).Hold(4 * 60, 95, 85.5);
+            Check("7 Dec 22:04: GPU steady at 85.5 leaves Turbo within a minute", r.Switches.Count == 2
+                && Near(r.Switches[0], 1.5, 0.5) && r.G.Current == Level.Silent, r);
+            r = new Run(Level.Silent).Hold(60 * 60, 94, 86).Hold(10 * 60, 70, 60);
+            bool noTurboYet = r.G.Current == Level.Performance;
+            r.Hold(10 * 60, 70, 60);
+            Check("7 Dec 10:09: an hour hot in Silent counts; Turbo waits 15 min of cool", noTurboYet && r.G.Current == Level.Turbo, r);
+            r = new Run(Level.Turbo, Level.Turbo, true);
+            bool low = r.G.Current == Level.Silent;
+            r.Hold(10 * 60, 70, 60);
+            bool waits10 = r.G.Current == Level.Performance;
+            r.Hold(10 * 60, 70, 60);
+            Check("After a sudden shutdown: starts in Silent, Turbo after 15 cool min", low && waits10 && r.G.Current == Level.Turbo, r);
+            r = new Run(Level.Silent).Hold(5 * 60, 95, 57);
+            Check("CPU work with a cool GPU: Silent still goes up to Performance", r.G.Current == Level.Performance, r);
 
             // 2. Light Turbo (CPU 90, GPU 70): not hot, no switches for an hour.
             r = new Run(Level.Turbo).Hold(60 * 60, 90, 70);

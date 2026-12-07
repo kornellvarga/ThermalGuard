@@ -33,7 +33,7 @@ Other ASUS laptops with the ASUS System Control Interface driver will likely wor
    Silent at once.
 3. **CPU limit**: outside Turbo, CPU 60 s avg >= 99 °C, one mode down. In Turbo this CPU sits near 100 °C by
    design (it throttles itself), so there the budget covers it.
-4. **Back up** one mode when CPU <= 95 °C and GPU <= 80 °C for 60 s, at least 2 min after the last step down.
+4. **Back up** one mode when CPU <= 95 °C and GPU <= 75 °C for 2 min, at least 2 min after the last step down.
 5. On battery the max is Performance. Armoury Crate re-applies its own mode after sleep or a power change;
    the widget puts its mode back 5 s and 20 s later, and re-sends it every 5 min anyway.
 

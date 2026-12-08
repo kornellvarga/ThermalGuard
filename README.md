@@ -13,7 +13,8 @@ Other ASUS laptops with the ASUS System Control Interface driver will likely wor
 
 ## Use
 
-- Runs from `bin\ThermalGuard.exe`; starts with Windows (`HKCU\...\Run\ThermalGuard`), no admin rights needed.
+- Runs from `bin\ThermalGuard.exe`; starts with Windows (`HKCU\...\Run\ThermalGuard`), no admin rights needed
+  (one optional step asks once, rule 7).
 - **Gauge**: outer ring CPU, inner ring GPU (40-100 °C), the hotter one in the middle. Grey inner ring = GPU asleep.
 - **Text**: the mode now. Dots: filled = current, ring = Auto may go there, faint = above your max.
   A Turbo dot filling up like a pie = Turbo budget recovering.
@@ -41,6 +42,14 @@ Other ASUS laptops with the ASUS System Control Interface driver will likely wor
    (`GpuFan=Auto`, `0` to `100`). For a failing or loud fan. It holds in every mode, and the rules above keep switching
    modes by heat. The fan goes back to automatic without a CPU temperature and on closing. The curve sent to the firmware
    (`0x00110025`) is flat up to 90 °C and at least 36 % at 98 °C, as a way out if the widget crashes (not tested that hot).
+
+7. **GPU slowdown, the step below Silent** (`GpuSlowdown`): still at GPU 30 s avg >= 82 °C in Silent, the GPU's clock is
+   limited to 1500, then 1050, then 600 MHz, 30 s apart; at 90 °C to 600 at once. One step back after 2 min at <= 75 °C,
+   and the mode goes up only once the GPU is at full speed again. It needs **one admin Yes**: right-click > Allow GPU
+   slowdown. That makes four scheduled tasks in `\ThermalGuard`, each one fixed `nvidia-smi` command (`-lgc 210,<MHz>` or
+   `-rgc`) run by Windows; the widget may start them, not change them, and stays without admin rights itself. After each
+   step the widget reads the clock back and shows an error if it did not follow. Closing the widget or restarting the
+   laptop gives full speed back. To take the permission away, as admin: `ThermalGuard.exe --gpu-slowdown remove`.
 
 These are first values, not measured limits. The log (`%LOCALAPPDATA%\ThermalGuard\logs\<date>.csv`, a row every
 5 s, written straight to disk, 14 days kept) is there so the next shutdown, if any, shows what led to it.
@@ -215,5 +224,7 @@ Stop the running widget first (the exe is locked while it runs).
   PIN removes it, and not one key reached the app underneath.
 - True away and the phone's door (3 Dec): self-tested (44 checks); the door verified live with requests that change
   nothing (status, the same ceiling, the same mute, true away off when off), and the phone's host reads it.
+- GPU slowdown (8 Dec): self-tested, and the task runner tried with harmless stand-in tasks. Not yet tried on the real
+  GPU clock; how much each step cools is unknown.
 - Next: after a few heavy sessions, read the logs and tune the budget and limits (is 20 min of hot Turbo safe;
   is Performance sustainable under full load with the dead fan). The real fix is replacing the GPU fan.

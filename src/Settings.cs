@@ -31,6 +31,7 @@ namespace ThermalGuard
         public double CalmCpu = 95, CalmGpu = 75, CalmSeconds = 120;
         public double TurboCalmCpu = 88;     // and into Turbo only with the CPU this cool
         public double StepUpDelaySeconds = 120;
+        public bool GpuSlowdown = true;      // below Silent: limit the GPU clock (works once allowed, see GpuSlow)
 
         // GPU fan: -1 automatic, 0 off, else held at this % (a failing fan, or one that is too loud).
         public int GpuFan = -1;
@@ -118,6 +119,7 @@ namespace ThermalGuard
             Num(v, "TurboCalmCpu", ref TurboCalmCpu, 30, 110);
             Num(v, "CalmSeconds", ref CalmSeconds, 5, 3600);
             Num(v, "StepUpDelaySeconds", ref StepUpDelaySeconds, 0, 3600);
+            if (v.TryGetValue("GpuSlowdown", out t)) GpuSlowdown = t.Trim().ToLowerInvariant() != "false";
             if (v.TryGetValue("GpuFan", out t))
             {
                 int fan;
@@ -189,6 +191,11 @@ namespace ThermalGuard
             b.AppendLine("CalmGpu=" + CalmGpu.ToString(ci));
             b.AppendLine("CalmSeconds=" + CalmSeconds.ToString(ci));
             b.AppendLine("StepUpDelaySeconds=" + StepUpDelaySeconds.ToString(ci));
+            b.AppendLine();
+            b.AppendLine("# GPU slowdown: still >= StepDownGpu in Silent, the GPU clock is limited to 1500, then 1050, then 600 MHz;");
+            b.AppendLine("# at EmergencyGpu to 600 at once. One step back at GPU <= CalmGpu for CalmSeconds. Needs one admin Yes first:");
+            b.AppendLine("# right-click the widget, Allow GPU slowdown.");
+            b.AppendLine("GpuSlowdown=" + (GpuSlowdown ? "true" : "false"));
             b.AppendLine();
             b.AppendLine("# GPU fan: Auto, or held at this speed in % in every mode (0 = off). The limits above still switch modes.");
             b.AppendLine("GpuFan=" + (GpuFan < 0 ? "Auto" : GpuFan.ToString(ci)));

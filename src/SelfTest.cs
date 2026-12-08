@@ -18,13 +18,16 @@ namespace ThermalGuard
             public readonly List<string> Switches = new List<string>();
             readonly Settings s = new Settings();
 
+            public readonly FakeSlow Slow;
+            public Run Slowdown(bool on) { s.GpuSlowdown = on; return this; }
             public Run Fan(int percent) { s.GpuFan = percent; return this; }
 
-            public Run(Level start, Level max = Level.Turbo, bool afterCut = false)
+            public Run(Level start, Level max = Level.Turbo, bool afterCut = false, FakeSlow slow = null)
             {
+                Slow = slow;
                 s.Ceiling = max;
                 var asus = new Asus { ReadOnly = true };
-                G = new Governor(s, asus);
+                G = new Governor(s, asus, slow);
                 G.Start(start, false, afterCut);
             }
 
@@ -34,9 +37,10 @@ namespace ThermalGuard
                 for (double t = 0; t < seconds; t += 2)
                 {
                     Level before = G.Current;
+                    int slowBefore = G.Slow;
                     G.Feed(2, battery, cpu, gpu);
                     T += 2;
-                    if (G.Current != before)
+                    if (G.Current != before || G.Slow != slowBefore)
                         Switches.Add(string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0,6:0.0} min  {1}", T / 60, G.LastSwitch));
                 }
                 return this;
@@ -55,6 +59,18 @@ namespace ThermalGuard
             }
 
             public string Story() { return Switches.Count == 0 ? "   (no switches)" : "   " + string.Join("\r\n   ", Switches); }
+        }
+
+        /// <summary>A pretend GPU clock limit: every request is answered at once.</summary>
+        sealed class FakeSlow : IGpuSlow
+        {
+            public bool Yes = true, Broken;
+            public readonly List<int> Sent = new List<int>();
+            public bool Allowed { get { return Yes; } }
+            public bool Failed { get { return Broken && Sent.Count > 0; } }
+            public int Applied { get { return Broken || Sent.Count == 0 ? -1 : Sent[Sent.Count - 1]; } }
+            public void Set(int step) { Sent.Add(step); }
+            public string TakeNote() { return null; }
         }
 
         /// <summary>A pretend laptop for the away check.</summary>
@@ -245,6 +261,37 @@ namespace ThermalGuard
             Check("GPU fan held at 35 %: automatic without a CPU temperature, then held again", held35 && blind && r.G.FanHeld == 35, r);
             r.Fan(-1).Hold(2, 70, 55);
             Check("GPU fan back to automatic", r.G.FanHeld == -1, r);
+
+            // 8c. GPU slowdown, the step below Silent.
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow()).Hold(3 * 60, 90, 86);
+            Check("Slowdown: GPU 86 in Silent steps the clock down to the slowest, 30 s apart", r.G.Slow == GpuSlow.Slowest
+                && r.G.Current == Level.Silent && string.Join(",", r.Slow.Sent) == "0,1,2,3" && r.Switches.Count == 3 && Near(r.Switches[2], 1.0, 0.1), r);
+            r.Hold(5 * 60, 80, 78);
+            bool keeps = r.G.Slow == GpuSlow.Slowest;
+            r.Hold(100, 80, 70);
+            bool notYet = r.G.Slow == GpuSlow.Slowest;
+            r.Hold(5 * 60 + 30, 80, 70);
+            bool fullFirst = r.G.Slow == 0 && r.G.Current == Level.Silent;
+            r.Hold(2 * 60, 80, 70);
+            Check("Slowdown: holds at 78, back step by step when cool, the mode only after full speed",
+                keeps && notYet && fullFirst && r.G.Current == Level.Performance, r);
+            r = new Run(Level.Performance, Level.Performance, false, new FakeSlow()).Hold(60, 80, 70).Hold(5 * 60, 90, 81);
+            Check("Slowdown: below the limit nothing is slowed", r.G.Slow == 0 && r.Switches.Count == 0, r);
+            r = new Run(Level.Performance, Level.Performance, false, new FakeSlow()).Hold(60, 90, 70).Hold(40, 90, 95);
+            Check("Slowdown: an emergency goes to Silent, then to the slowest clock at once", r.Switches.Count == 2
+                && r.G.Current == Level.Silent && r.G.Slow == GpuSlow.Slowest && Near(r.Switches[1], 1.3, 0.1), r);
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow { Yes = false }).Hold(10 * 60, 90, 93);
+            Check("Slowdown not allowed yet: nothing is sent, no error", r.G.Slow == 0 && r.Slow.Sent.Count == 0 && r.G.Error == "", r);
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow()).Hold(3 * 60, 90, 86).Slowdown(false).Hold(2, 90, 86);
+            Check("Slowdown switched off while slowed: full speed at once", r.G.Slow == 0 && string.Join(",", r.Slow.Sent) == "0,1,2,3,0", r);
+            r.Hold(5 * 60, 90, 86);
+            Check("Slowdown switched off: stays at full speed", r.G.Slow == 0, r);
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow { Broken = true }).Hold(5 * 60, 90, 86);
+            Check("Slowdown refused: says so and tries again every 30 s", r.G.Error.Contains("slowdown") && r.Slow.Sent.Count >= 8 && r.Slow.Sent.Count <= 16, r);
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow()).Hold(3 * 60, 90, 86);
+            int sent = r.Slow.Sent.Count;
+            r.G.Reassert();
+            Check("Slowdown: sent again after sleep or a power change", r.Slow.Sent.Count == sent + 1 && r.Slow.Sent[sent] == GpuSlow.Slowest, r);
 
             // 9. Sleeping GPU (reads 0) never blocks Turbo.
             r = new Run(Level.Silent).Hold(5 * 60, 80, 0);

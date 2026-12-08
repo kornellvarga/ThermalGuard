@@ -10,7 +10,7 @@ if (-not $csc) { throw 'No .NET SDK found (needed for the C# compiler).' }
 
 if (-not (Test-Path "$root\icon.ico")) { & "$root\tools\make_icon.ps1" }
 New-Item -ItemType Directory -Force "$root\bin" | Out-Null
-$refs = 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Security' | ForEach-Object { "-r:$fw\$_.dll" }
+$refs = 'mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'System.Security', 'Microsoft.CSharp' | ForEach-Object { "-r:$fw\$_.dll" }
 # The webcam glance (src\Look.cs) uses Windows Runtime APIs: the Windows SDK's union metadata plus the .NET facades.
 $winmd = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\10.*\Windows.winmd" |
     Sort-Object { [version]$_.Directory.Name } -Descending | Select-Object -First 1

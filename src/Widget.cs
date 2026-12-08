@@ -43,6 +43,10 @@ namespace ThermalGuard
             {
                 Environment.Exit(MediaRun(args[1]));
             }
+            if (args.Length >= 2 && args[0] == "--gpu-slowdown")   // as admin, once: "allow SID" or "remove"
+            {
+                Environment.Exit(GpuSlow.Setup(args[1], args.Length > 2 ? args[2] : ""));
+            }
             double watchMinutes; int parent;
             if (args.Length == 3 && args[0] == "--watch"                  // while away: watches for your face
                 && double.TryParse(args[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out watchMinutes)
@@ -253,6 +257,7 @@ namespace ThermalGuard
         readonly Font numFontSmall = new Font(Look.FontName, 12f, FontStyle.Bold, GraphicsUnit.Pixel);
         readonly Font modeFont = new Font(Look.FontName + " Semibold", 15f, FontStyle.Regular, GraphicsUnit.Pixel);
 
+        readonly GpuSlow slow;
         bool hovered, overClose;
         DateTime lastTick = DateTime.Now;
         int lastAcModeAc, lastAcModeDc;
@@ -295,7 +300,8 @@ namespace ThermalGuard
         {
             s = Settings.Load(live);
             asus.ReadOnly = !live;
-            gov = new Governor(s, asus);
+            if (live) { slow = new GpuSlow(); slow.Check(); }
+            gov = new Governor(s, asus, slow);
             room = new Room(s);
             presence = new Presence(s, room);
             if (live) Log.Prune();
@@ -544,6 +550,7 @@ namespace ThermalGuard
                 if (now >= reassertB) { reassertB = DateTime.MaxValue; gov.Reassert(); }
                 Log.Row(gov);
                 Render();
+                if (ticks % 150 == 149 && !slow.Allowed && slow.Check()) gov.ClearSlow();   // set up meanwhile, or Windows was not ready at the start
                 if (++ticks == 15 || ticks % 300 == 0) Trim();   // 30 s after start, then every 10 min
             }
             catch (Exception e) { Program.Crash(e); }
@@ -711,6 +718,12 @@ namespace ThermalGuard
                 fanSet.Checked = s.GpuFan > 0;
                 fanSet.Text = s.GpuFan > 0 ? "Set speed… (" + s.GpuFan + " %)" : "Set speed…";
             };
+            var slowItem = new ToolStripMenuItem();
+            slowItem.Click += (o, e) =>
+            {
+                if (!slow.Allowed) { Later(150, AllowSlow); return; }
+                s.GpuSlowdown = !s.GpuSlowdown; s.Save(); Step();
+            };
             var onTop = new ToolStripMenuItem("Always on top");
             var start = new ToolStripMenuItem("Start with Windows");
             var away = new ToolStripMenuItem("Away check (screen, sound, light off)");
@@ -782,7 +795,7 @@ namespace ThermalGuard
             away.Click += (o, e) => { s.PresenceOn = !s.PresenceOn; s.Save(); Step(); };
             m.Items.Add(upTurbo); m.Items.Add(upPerf); m.Items.Add(silent);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(fan);
+            m.Items.Add(fan); m.Items.Add(slowItem);
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(away); m.Items.Add(video); m.Items.Add(glass); m.Items.Add(onTop); m.Items.Add(start);
             m.Items.Add(new ToolStripSeparator());
@@ -796,6 +809,8 @@ namespace ThermalGuard
                 upPerf.Checked = s.Ceiling == Level.Performance;
                 silent.Checked = s.Ceiling == Level.Silent;
                 onTop.Checked = s.TopMost;
+                slowItem.Text = slow.Allowed ? "Slow the GPU when Silent is too hot" : "Allow GPU slowdown… (asks for admin once)";
+                slowItem.Checked = slow.Allowed && s.GpuSlowdown;
                 start.Checked = Autostart;
                 away.Checked = s.PresenceOn;
                 video.Enabled = s.PresenceOn;
@@ -809,6 +824,36 @@ namespace ThermalGuard
             s.Save();
             gov.ApplyFan();
             Render();
+        }
+
+        bool allowing;
+
+        /// <summary>Windows asks for admin once; then the tasks are there and the first one is tried (full speed, so nothing slows).</summary>
+        void AllowSlow()
+        {
+            if (allowing) return;
+            Process p;
+            try
+            {
+                p = Process.Start(new ProcessStartInfo(Application.ExecutablePath,
+                    "--gpu-slowdown allow " + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value) { Verb = "runas", UseShellExecute = true });
+            }
+            catch (System.ComponentModel.Win32Exception) { Note("gpu slowdown: admin not given"); return; }
+            allowing = true;
+            var t = new System.Windows.Forms.Timer { Interval = 500 };
+            t.Tick += (o, e) =>
+            {
+                if (!p.HasExited) return;
+                t.Stop(); t.Dispose();
+                allowing = false;
+                int code = p.ExitCode;
+                p.Dispose();
+                bool ok = slow.Check() && code == 0;
+                Note(ok ? "gpu slowdown allowed" : "gpu slowdown not set up (" + code + ")");
+                if (ok) { s.GpuSlowdown = true; s.Save(); gov.ClearSlow(); }
+                else MessageBox.Show("The GPU slowdown could not be set up (" + code + ").", "Thermal Guard");
+            };
+            t.Start();
         }
 
         FanSlider slider;
@@ -850,6 +895,7 @@ namespace ThermalGuard
             presenceTimer.Stop();
             Note(presence.Release());
             gov.ReleaseFan("closing");      // nothing watches the heat any more
+            if (slow != null && gov.Slow > 0) slow.Release();
             if (e.CloseReason == CloseReason.UserClosing && asus.SetLevel(Level.Silent)) Log.Event(gov, "closed, Silent");
             try { File.Delete(Settings.RunningFile); } catch { }
             s.Save();
@@ -880,9 +926,10 @@ namespace ThermalGuard
         /// <summary>What the governor does next, in a few words (the hover card and the phone show it).</summary>
         public static string NextLine(Governor g, Settings s)
         {
+            if (g.Slow > 0) return g.SlowConfirmed ? "GPU slowed to " + GpuSlow.Name(g.Slow) + " until it cools" : "Slowing the GPU to " + GpuSlow.Name(g.Slow) + "…";
             if (g.Current < g.Top && g.Top == Level.Turbo && g.Current == Level.Performance && g.TurboWaitMinutes > 0)
                 return "Turbo again in about " + Math.Max(1, Math.Ceiling(g.TurboWaitMinutes)) + " min";
-            if (g.Current < g.Top) return "Steps up after a calm minute";
+            if (g.Current < g.Top) return "Steps up after " + (s.CalmSeconds / 60).ToString("0.#") + " cool min";
             if (g.Current == Level.Turbo)
                 return "Leaves Turbo at GPU " + s.StepDownGpu.ToString("0") + "° or after " + s.BudgetMinutes.ToString("0") + " hot min";
             if (g.Current == Level.Performance) return "Steps down at GPU " + s.StepDownGpu.ToString("0") + "°";

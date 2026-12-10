@@ -260,6 +260,7 @@ namespace ThermalGuard
             b.AppendLine("LongAwayMinutes=" + LongAwayMinutes.ToString(ci));
             b.AppendLine("AwayTeachAskSeconds=" + AwayTeachAskSeconds.ToString(ci));
             b.AppendLine("BeadHost=" + BeadHost);
+            b.AppendLine("# The Bead host's key file (its key goes nowhere else). Empty = teach mode asks nothing.");
             b.AppendLine("BeadKeyFile=" + BeadKeyFile);
             b.AppendLine();
             b.AppendLine("# Glass lock: away (screen black) for GlassLockAfterSeconds, and your return brings up a blurred glass over");

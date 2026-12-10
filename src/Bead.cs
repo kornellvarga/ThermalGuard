@@ -45,6 +45,12 @@ namespace ThermalGuard
 
         public BeadHttp(string host, string keyFile) { this.host = host.TrimEnd('/'); this.keyFile = keyFile; }
 
+        /// <summary>The Bead named in the settings, or null when no key file is set (then teach mode asks nothing).</summary>
+        public static BeadHttp For(Settings s)
+        {
+            return string.IsNullOrWhiteSpace(s.BeadKeyFile) ? null : new BeadHttp(s.BeadHost, s.BeadKeyFile);
+        }
+
         public string State { get { return state; } }
         public string Choice { get { return choice; } }
 

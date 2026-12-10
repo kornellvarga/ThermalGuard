@@ -76,7 +76,8 @@ namespace ThermalGuard
         static int BeadAsk()
         {
             var st = Settings.Load(false);
-            var bead = new BeadHttp(st.BeadHost, st.BeadKeyFile);
+            var bead = BeadHttp.For(st);
+            if (bead == null) { Console.WriteLine("no BeadKeyFile in settings.ini: no Bead to ask"); return 4; }
             bool nap = bead.NapOn;
             var sw = Stopwatch.StartNew();
             while (sw.ElapsedMilliseconds < 3000) { System.Threading.Thread.Sleep(100); nap = bead.NapOn; }
@@ -332,7 +333,7 @@ namespace ThermalGuard
             room = new Room(s);
             // Kept examples and the glance log live in teach\ beside bin\ (numbers only); the snapshot copy keeps nothing.
             memory = new Memory(live ? Path.Combine(Settings.TeachFolder, "away-examples.json") : null);
-            presence = new Presence(s, room, memory, live ? new BeadHttp(s.BeadHost, s.BeadKeyFile) : null)
+            presence = new Presence(s, room, memory, live ? BeadHttp.For(s) : null)
             { LogFolder = live ? Settings.TeachFolder : null };
             if (live) Log.Prune();
 

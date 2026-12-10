@@ -472,6 +472,10 @@ namespace ThermalGuard
         {
             string keyFile = Path.Combine(Path.GetDirectoryName(TempFile("beadkey")), "key.txt");
             File.WriteAllText(keyFile, "k3y\r\n");
+            var noKey = new Settings();
+            var withKey = new Settings { BeadKeyFile = keyFile };
+            Check("Bead: no key file set (the default) = no bead, teach mode switches off as before", noKey.BeadKeyFile == ""
+                && BeadHttp.For(noKey) == null && BeadHttp.For(withKey) != null, "   default '" + noKey.BeadKeyFile + "'");
             using (var host = new FakeHost())
             {
                 int polls = 0;

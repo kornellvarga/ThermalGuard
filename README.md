@@ -113,7 +113,8 @@ zones go dark while everything keeps running. The cover never takes the keyboard
   - A switch-off by Windows' lock, true away or Lock now teaches nothing.
 - **Teach mode** (right-click > Teach the away check; `AwayTeach`, off by default): before the screen goes off, the
   Bead (desk bead and phone, the first answer wins) asks "I wanted to switch off the screen. Was I right?" and the
-  screen stays on while it waits:
+  screen stays on while it waits. It needs the Bead host's key file in `BeadKeyFile` (empty by default: then it asks
+  nothing and switches off as before):
   - **No, I'm here**: kept as "here" (your word overrules an "empty" example that looks like it), the screen stays on.
   - **Yes, switch off**: off at once; kept as "empty" when nobody touched the PC (so the answer came from the
     phone, away from the desk).

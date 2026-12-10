@@ -35,9 +35,9 @@ namespace ThermalGuard
             {
                 Environment.Exit(Shades.Demo(args.Length == 2 && args[1] == "setup"));
             }
-            if (args.Length == 1 && args[0] == "--look")       // one webcam glance for the away check; answers by exit code
+            if (args.Length >= 1 && args.Length <= 2 && args[0] == "--look")   // one webcam glance; exit code + a SEEN line
             {
-                Environment.Exit(LookOnce());
+                Environment.Exit(LookOnce(args.Length == 2 && args[1] == "-v"));
             }
             if (args.Length == 2 && args[0] == "--media")       // pause / resume what is playing
             {
@@ -68,10 +68,10 @@ namespace ThermalGuard
 
         // Kept apart so the widget itself never loads the camera code; only the short --look process does.
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-        static int LookOnce()
+        static int LookOnce(bool verbose)
         {
             try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
-            return Glance.Run(false);
+            return Glance.Run(verbose);
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -486,7 +486,8 @@ namespace ThermalGuard
                 DateTime now = DateTime.Now;
                 double dt = Math.Max(0, Math.Min(10, (now - lastPresenceTick).TotalSeconds));
                 lastPresenceTick = now;
-                int? glance = room.Collect();
+                Seen seen;
+                int? glance = room.Collect(out seen);
                 if (glance.HasValue) Note(presence.Answer(glance.Value));
                 int? watched = room.CollectWatch();
                 if (watched.HasValue) Note(presence.Watched(watched.Value));

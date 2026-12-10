@@ -596,6 +596,7 @@ namespace ThermalGuard
             }
 
             BodyChecks();
+            SeenChecks();
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

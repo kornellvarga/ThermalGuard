@@ -17,6 +17,8 @@ namespace ThermalGuard
     /// (ThermalGuard.exe --look) so the camera and its memory are gone the moment it answers.
     /// The frame never leaves memory: nothing is saved, shown or sent.
     /// Exit code: 1 face, 0 no face, 2 too dark to tell, 3 camera busy or missing, 4 error.
+    /// Without a face (and light enough), the last frame also goes to the body judge and the desk fingerprint; the
+    /// numbers alone leave the process, as one "SEEN" line on stdout (Seen.ToLine).
     /// </summary>
     static class Glance
     {
@@ -25,19 +27,35 @@ namespace ThermalGuard
         public static int Run(bool verbose)
         {
             var sw = Stopwatch.StartNew();
-            var o = new Outcome();
+            var o = new Outcome { Verbose = verbose };
             try { LookOnce(o).GetAwaiter().GetResult(); }
             catch (Exception e) { o.Code = Failed; o.Note = e.GetType().Name + ": " + e.Message; }
             int result = o.Code;
             string note = o.Note;
+            o.Seen.Code = result;
             if (verbose)
-                Console.WriteLine("result={0} ({1}) ms={2} cpu_ms={3:0} peak_mb={4:0.0}", result, note, sw.ElapsedMilliseconds,
-                    Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds,
-                    Process.GetCurrentProcess().PeakWorkingSet64 / 1048576.0);
+                Console.WriteLine("result={0} ({1}) ms={2} cpu_ms={3:0} peak_mb={4:0.0} body_ms={5} print_ms={6}", result, note,
+                    sw.ElapsedMilliseconds, Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds,
+                    Process.GetCurrentProcess().PeakWorkingSet64 / 1048576.0, o.BodyMs, o.PrintMs);
+            try { Console.WriteLine(o.Seen.ToLine()); Console.Out.Flush(); } catch { }
             return result;
         }
 
-        sealed class Outcome { public int Code = Failed; public string Note = ""; }
+        sealed class Outcome { public int Code = Failed; public string Note = ""; public readonly Seen Seen = new Seen(); public long BodyMs = -1, PrintMs = -1; public bool Verbose; }
+
+        /// <summary>A frame as the glance keeps it: grey for faces and the fingerprint, BGRA for the body judge.</summary>
+        sealed class Frame : IDisposable
+        {
+            public SoftwareBitmap Gray, Color;
+            public void Dispose() { if (Gray != null) Gray.Dispose(); if (Color != null) Color.Dispose(); }
+        }
+
+        static byte[] Bytes(SoftwareBitmap b, int perPixel)
+        {
+            var buf = new Windows.Storage.Streams.Buffer((uint)(b.PixelWidth * b.PixelHeight * perPixel));
+            b.CopyToBuffer(buf);
+            return buf.ToArray();
+        }
 
         static async Task LookOnce(Outcome o)
         {
@@ -65,12 +83,12 @@ namespace ThermalGuard
                 // turned head or a blur, a second of video rarely does.
                 var reader = await capture.CreateFrameReaderAsync(source);
                 var gate = new object();
-                TaskCompletionSource<SoftwareBitmap> want = null;
+                TaskCompletionSource<Frame> want = null;
                 int seen = 0;
                 var started = DateTime.Now;
                 reader.FrameArrived += (r, a) =>
                 {
-                    TaskCompletionSource<SoftwareBitmap> w;
+                    TaskCompletionSource<Frame> w;
                     lock (gate) { w = want; }
                     if (w == null) return;
                     using (var f = r.TryAcquireLatestFrame())
@@ -80,7 +98,8 @@ namespace ThermalGuard
                         // Let auto-exposure settle: skip the first frames (about half a second at this camera's 15 fps).
                         if (++seen < 8 && (DateTime.Now - started).TotalMilliseconds < 1500) return;
                         lock (gate) { if (want != w) return; want = null; }
-                        w.TrySetResult(SoftwareBitmap.Convert(bmp, BitmapPixelFormat.Gray8));
+                        w.TrySetResult(new Frame { Gray = SoftwareBitmap.Convert(bmp, BitmapPixelFormat.Gray8),
+                                                   Color = SoftwareBitmap.Convert(bmp, BitmapPixelFormat.Bgra8) });
                     }
                 };
                 var status = await reader.StartAsync();
@@ -89,25 +108,48 @@ namespace ThermalGuard
                 var detector = await FaceDetector.CreateAsync();
                 int looked = 0, faces = 0;
                 double light = 0;
-                for (int i = 0; i < 4 && faces == 0; i++)
+                Frame last = null;
+                try
                 {
-                    if (i > 0) await Task.Delay(250);
-                    var w = new TaskCompletionSource<SoftwareBitmap>();
-                    lock (gate) want = w;
-                    if (await Task.WhenAny(w.Task, Task.Delay(4000)) != w.Task) break;
-                    using (var gray = w.Task.Result)
+                    for (int i = 0; i < 4 && faces == 0; i++)
                     {
+                        if (i > 0) await Task.Delay(250);
+                        var w = new TaskCompletionSource<Frame>();
+                        lock (gate) want = w;
+                        if (await Task.WhenAny(w.Task, Task.Delay(4000)) != w.Task) break;
+                        if (last != null) last.Dispose();
+                        last = w.Task.Result;
                         looked++;
-                        light = MeanLight(gray);
-                        faces = (await detector.DetectFacesAsync(gray)).Count;
+                        light = MeanLight(last.Gray);
+                        faces = (await detector.DetectFacesAsync(last.Gray)).Count;
                     }
+                    await reader.StopAsync();
+                    reader.Dispose();
+                    if (looked == 0) { o.Note = "no frame"; o.Code = Failed; return; }
+                    o.Note = "faces " + faces + " in " + looked + " frames, light " + light.ToString("0");
+                    o.Code = faces > 0 ? Face : light < 18 ? Dark : NoFace;
+                    o.Seen.Looked = looked;
+                    o.Seen.Faces = faces;
+                    o.Seen.Light = (float)light;
+                    if (o.Code == NoFace || (o.Verbose && o.Code == Face)) Judge(last, o);   // -v: measure the judges live too
                 }
-                await reader.StopAsync();
-                reader.Dispose();
-                if (looked == 0) { o.Note = "no frame"; o.Code = Failed; return; }
-                o.Note = "faces " + faces + " in " + looked + " frames, light " + light.ToString("0");
-                o.Code = faces > 0 ? Face : light < 18 ? Dark : NoFace;
+                finally { if (last != null) last.Dispose(); }
             }
+        }
+
+        /// <summary>No face in the last frame: its fingerprint and what the body judge sees, numbers only.</summary>
+        static void Judge(Frame f, Outcome o)
+        {
+            var t = Stopwatch.StartNew();
+            int w = f.Gray.PixelWidth, h = f.Gray.PixelHeight;
+            o.Seen.Print = Fingerprint.Of(Bytes(f.Gray, 1), w, h);
+            o.PrintMs = t.ElapsedMilliseconds;
+            t.Restart();
+            var body = Body.Run(Bytes(f.Color, 4), f.Color.PixelWidth, f.Color.PixelHeight);
+            o.BodyMs = t.ElapsedMilliseconds;
+            if (body == null) return;
+            o.Seen.Person = body.Person;
+            o.Seen.Points = body.Points;
         }
 
         /// <summary>

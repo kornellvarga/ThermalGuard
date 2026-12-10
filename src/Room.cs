@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -64,19 +65,32 @@ namespace ThermalGuard
 
         public bool Looking { get { return look != null; } }
 
-        /// <summary>Runs ThermalGuard.exe --look at low priority. The camera and its memory live only in that process.</summary>
+        /// <summary>
+        /// Runs ThermalGuard.exe --look at low priority. The camera and its memory live only in that process; what it
+        /// saw comes back as numbers only, one SEEN line on its stdout.
+        /// </summary>
         public void StartLook()
         {
             if (look != null) return;
-            var psi = new ProcessStartInfo(Application.ExecutablePath, "--look") { UseShellExecute = false, CreateNoWindow = true };
-            look = Process.Start(psi);
+            var psi = new ProcessStartInfo(Application.ExecutablePath, "--look")
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+            var said = new StringBuilder();
+            var p = new Process { StartInfo = psi };
+            p.OutputDataReceived += (s, e) => { if (e.Data != null) lock (said) { if (said.Length < 1 << 20) said.AppendLine(e.Data); } };
+            p.Start();
+            p.BeginOutputReadLine();
+            look = p;
+            lookSaid = said;
             lookStarted = DateTime.Now;
             try { look.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
         }
 
-        /// <summary>The finished glance's answer (Glance codes), or null while none has finished.</summary>
-        public int? Collect()
+        StringBuilder lookSaid;
+
+        /// <summary>The finished glance's answer (Glance codes) and what it saw, or null while none has finished.</summary>
+        public int? Collect(out Seen seen)
         {
+            seen = null;
             if (look == null) return null;
             int code;
             try
@@ -87,11 +101,18 @@ namespace ThermalGuard
                     try { look.Kill(); look.WaitForExit(2000); } catch { }   // a stuck camera driver: give up on this one
                     code = Glance.Failed;
                 }
-                else code = look.ExitCode;
+                else
+                {
+                    look.WaitForExit();   // after HasExited: lets the last stdout lines arrive
+                    code = look.ExitCode;
+                    lock (lookSaid) seen = Seen.Parse(lookSaid.ToString());
+                    if (seen != null && seen.Code != code) seen = null;
+                }
             }
             catch { code = Glance.Failed; }
             look.Dispose();
             look = null;
+            lookSaid = null;
             return code;
         }
 

@@ -208,6 +208,58 @@ namespace ThermalGuard
                 && Directory.GetFiles(folder, "glances-*.csv").Length == 0 && File.Exists(Path.Combine(folder, "keep.txt")), "");
         }
 
+        static void LessonChecks()
+        {
+            var a = MadeUp(0.8f, true, Fingerprint.Of(Room(true), 640, 480));
+            var b = MadeUp(0f, false, Fingerprint.Of(Room(false), 640, 480));
+            Func<Day, string> last = d => d.Events.Count == 0 ? "" : d.Events[d.Events.Count - 1];
+
+            var q = new Day().PassUntilAway(Glance.NoFace, b).Pass(2, Glance.NoFace, b).Touch();
+            Check("Lessons: back by input within 10 s of a switch-off = kept as here", q.M.HereCount == 1 && last(q).Contains("learned"), q);
+            q = new Day().PassUntilAway(Glance.NoFace, b).Pass(6, Glance.NoFace, b).See();
+            Check("Lessons: seen again within 10 s of a switch-off = kept as here", q.M.HereCount == 1 && last(q).Contains("learned"), q);
+            q = new Day().PassUntilAway(Glance.NoFace, b).Pass(30, Glance.NoFace, b).Touch();
+            Check("Lessons: back after 30 s = no lesson", q.M.HereCount == 0 && q.M.EmptyCount == 0, q);
+            q = new Day().PassUntilAway(Glance.NoFace, b).Pass(5 * 60 + 2, Glance.NoFace, b);
+            int once = q.Events.Count(e => e.Contains("kept as empty"));
+            q.Pass(10 * 60, Glance.NoFace, b);
+            Check("Lessons: away 5 min = kept as empty, once", q.M.EmptyCount == 1 && once == 1
+                && q.Events.Count(e => e.Contains("kept as empty")) == 1 && q.M.HereCount == 0, q);
+            q = new Day(pin: true, lockAfter: 20).PassUntilAway(Glance.NoFace, b).Pass(5 * 60 + 2, Glance.NoFace, b);
+            Check("Lessons: away 5 min with the glass lock armed = still kept as empty", q.M.EmptyCount == 1, q);
+            q = new Day(pin: true, lockAfter: 20).PassUntilAway(Glance.NoFace, b).Pass(60, Glance.NoFace, b).Touch().Pass(5 * 60, Glance.NoFace, b);
+            Check("Lessons: back at the glass for the PIN is not an empty chair", q.M.EmptyCount == 0
+                && q.Events.Any(e => e.Contains("glass lock (input)")), q);
+
+            q = new Day().Pass(10 * 60, Glance.NoFace, a);
+            if (q.R.Pending) { q.R.Pending = false; q.Note(q.P.Answer(Glance.NoFace, a)); }   // read the card between glances
+            string live = q.P.Live();
+            Check("Lessons: a person in the chair keeps the screen on (body)", q.Events.Count == 0 && !q.R.ScreenIsOff && live.Contains("body 80 %")
+                && q.P.LastVerdict != null && q.P.LastVerdict.By == "body", q.Story() + "\r\n   hover: " + live);
+            q = new Day().Pass(16 * 60, Glance.NoFace, a);
+            Check("Lessons: the body alone holds for 15 min without input, then away", q.P.Away && q.Events.Count == 1
+                && Near(q.Events[0], 15, 0.4) && q.P.LastVerdict.By == "cap", q);
+
+            q = new Day();
+            q.S.AwayMisses = 2;
+            for (int i = 0; i < 30 && q.R.Looks == 0; i++) q.Pass(2, Glance.NoFace, b);
+            q.Pass(2, Glance.NoFace, b);
+            q.Note(q.P.SetLocked(true));
+            q.Pass(4, Glance.NoFace, b);
+            q.Note(q.P.SetLocked(false));
+            Check("Lessons: away by Windows' lock, back in 4 s = no lesson", q.M.HereCount == 0 && q.Events.Count == 2, q);
+
+            string folder = Path.GetDirectoryName(TempFile("glancelog"));
+            q = new Day();
+            q.P.LogFolder = folder;
+            q.Pass(60, Glance.NoFace, a);
+            string log = Path.Combine(folder, "glances-" + DateTime.Now.ToString("yyyy-MM-dd") + ".csv");
+            string[] lines = File.Exists(log) ? File.ReadAllLines(log) : new string[0];
+            Check("Lessons: every glance is one line of numbers in the teach folder, glances-<day>.csv", lines.Length >= 2
+                && lines[0] == "time,code,looked,faces,light,person,dHere,dEmpty,by,here" && lines[1].Contains(",0,4,0,80,0.8,-,-,body,1"),
+                "   " + string.Join("\r\n   ", lines.Take(3)));
+        }
+
         static void BodyChecks()
         {
             // The pure parts first: they need no models.

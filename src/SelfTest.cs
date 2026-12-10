@@ -108,6 +108,7 @@ namespace ThermalGuard
             public readonly FakeRoom R = new FakeRoom();
             public readonly Presence P;
             public readonly Settings S;
+            public readonly Memory M = new Memory(null);
             public readonly List<string> Events = new List<string>();
             public double T;
 
@@ -115,18 +116,28 @@ namespace ThermalGuard
             {
                 R.Pin = pin;
                 S = new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn, LockAfterSeconds = lockAfter };
-                P = new Presence(S, R);
+                P = new Presence(S, R, M);
                 P.Step(0);
             }
 
-            public Day Pass(double seconds, int sees)
+            public Day Pass(double seconds, int sees) { return Pass(seconds, sees, null); }
+
+            /// <summary>Every glance in this stretch finds code and, without a face, what the judges see.</summary>
+            public Day Pass(double seconds, int sees, Seen seen)
             {
                 for (double t = 0; t < seconds; t += 2)
                 {
                     R.Idle += 2; T += 2;
-                    if (R.Pending) { R.Pending = false; Note(P.Answer(sees)); }   // a glance takes about 2 s
+                    if (R.Pending) { R.Pending = false; Note(seen == null ? P.Answer(sees) : P.Answer(sees, seen)); }   // a glance takes about 2 s
                     Note(P.Step(2));
                 }
+                return this;
+            }
+
+            /// <summary>Glances find code + seen until the away check says away (at most an hour).</summary>
+            public Day PassUntilAway(int sees, Seen seen)
+            {
+                for (int i = 0; i < 1800 && !P.Away; i++) Pass(2, sees, seen);
                 return this;
             }
 
@@ -598,6 +609,7 @@ namespace ThermalGuard
             BodyChecks();
             SeenChecks();
             MemoryChecks();
+            LessonChecks();
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

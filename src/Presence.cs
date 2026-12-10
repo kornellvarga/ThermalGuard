@@ -1,4 +1,6 @@
 using System;
+using System.Globalization;
+using System.IO;
 
 namespace ThermalGuard
 {
@@ -42,6 +44,9 @@ namespace ThermalGuard
     /// camera watch, and the PC kept awake and working. Any return ends it; the phone can switch it off, which
     /// brings the camera checks back but never the desktop: the PIN gate stays.
     /// The phone's remote view open on the unlocked PC counts as being there: no glances until it closes.
+    /// A glance without a face goes to the judges (Memory): a person in the chair or a kept "here" example keeps you
+    /// here for a while; a kept "empty" one means away. Lessons: back within QuickReturnSeconds of a switch-off made
+    /// by a glance = it was wrong, that glance is kept as "here"; away LongAwayMinutes = it was right, kept as "empty".
     /// </summary>
     sealed class Presence
     {
@@ -49,6 +54,14 @@ namespace ThermalGuard
         public const double GlassDarkSeconds = 60;
         readonly Settings s;
         readonly IRoom room;
+        readonly Memory memory;
+
+        /// <summary>Where each glance's numbers go (glances-yyyy-MM-dd.csv); null = nowhere (the self-test).</summary>
+        public string LogFolder;
+        /// <summary>What the judges made of the last glance without a face; null after a face.</summary>
+        public Verdict LastVerdict { get; private set; }
+        Seen awaySeen;        // the glance that switched the screen off: the lesson when we learn whether it was right
+        double sinceFace;     // since the camera last saw your face (or you came back)
 
         public bool Away { get; private set; }
         public bool Glass { get; private set; }   // the glass and its PIN pad are on screen
@@ -64,7 +77,12 @@ namespace ThermalGuard
         bool locked, weMuted, weBlacked, wePaused, pinNeeded;
         int lightLevel = -1;   // keyboard level to put back, or -1
 
-        public Presence(Settings s, IRoom room) { this.s = s; this.room = room; }
+        public Presence(Settings s, IRoom room, Memory memory = null)
+        {
+            this.s = s;
+            this.room = room;
+            this.memory = memory ?? new Memory(null);
+        }
 
         bool LockDue
         {
@@ -84,8 +102,24 @@ namespace ThermalGuard
             lastIdle = idle;
             lastStep = DateTime.Now;
             if (Away) awayFor += dt;
+            sinceFace += dt;
             phoneFor = Math.Max(0, phoneFor - dt);
+            string lesson = LongAwayLesson();
+            string e = StepOn(idle, input, dt);
+            return lesson == null ? e : e == null ? lesson : e + "; " + lesson;
+        }
 
+        /// <summary>Away LongAwayMinutes after a glance switched the screen off (and not back at the glass): it was right.</summary>
+        string LongAwayLesson()
+        {
+            if (!Away || awaySeen == null || Glass || awayFor < s.LongAwayMinutes * 60) return null;
+            string kept = memory.LearnEmpty(awaySeen, "away " + Duration(Math.Round(awayFor / 60) * 60));
+            awaySeen = null;
+            return kept == null ? null : "lesson: " + kept;
+        }
+
+        string StepOn(double idle, bool input, double dt)
+        {
             if (locked) return null;
             if (Glass)
             {
@@ -163,25 +197,65 @@ namespace ThermalGuard
         }
 
         /// <summary>A glance finished (Glance exit codes). Returns a line for the log when something changed.</summary>
-        public string Answer(int code)
+        public string Answer(int code) { return Answer(code, null); }
+
+        /// <summary>A glance finished, with what it saw (numbers only; null = only the code).</summary>
+        public string Answer(int code, Seen seen)
         {
             if (!s.PresenceOn || locked || Away || TrueAway || phoneFor > 0) return null;
             if (room.IdleSeconds < s.AwayIdleSeconds) { misses = 0; return null; }   // came back during the glance
             lastSeen = code == Glance.Face ? "saw you" : code == Glance.Dark ? "too dark" : code == Glance.Busy ? "camera busy"
                      : code == Glance.Failed ? "glance failed" : "nobody";
-            if (code == Glance.Face) { misses = 0; return null; }
+            Verdict v = null;
+            if (code == Glance.NoFace && seen != null)
+            {
+                v = memory.Judge(seen, Math.Min(sinceFace, room.IdleSeconds), s);
+                lastSeen = v.Here ? "no face · " + (v.By == "body" ? "body " : "like your examples ") + v.Percent + " %"
+                         : v.By == "veto" ? "nobody · like an empty chair you taught"
+                         : v.By == "cap" ? "nobody · " + v.Percent + " % but no input for too long"
+                         : seen.Person >= 0 ? "nobody · person " + Math.Round(100 * seen.Person) + " %" : "nobody";
+            }
+            LastVerdict = v;
+            LogGlance(code, seen, v);
+            if (code == Glance.Face) { misses = 0; sinceFace = 0; return null; }
+            if (v != null && v.Here) { misses = 0; return null; }
             // Too dark counts as empty: at the laptop the screen lights your face, so a frame too dark to show one
             // means nobody is sitting in front of it.
             bool miss = code == Glance.NoFace || code == Glance.Dark;
             if (!miss) return code == Glance.Failed ? "away check: glance failed" : null;
             if (++misses < s.AwayMisses) return null;
-            return Leave((code == Glance.Dark ? "dark, no face " : "no face ") + misses + "x", true);
+            string why = (code == Glance.Dark ? "dark, no face " : "no face ") + misses + "x"
+                       + (v != null && v.By != "none" ? ", " + (v.By == "veto" ? "like an empty chair" : v.By == "cap" ? "no input " + Duration(Math.Round(Math.Min(sinceFace, room.IdleSeconds) / 60) * 60) : v.By) : "");
+            string left = Leave(why, true);
+            awaySeen = code == Glance.NoFace ? seen : null;
+            return left;
+        }
+
+        /// <summary>One line of numbers per glance, for tuning: never a picture.</summary>
+        void LogGlance(int code, Seen seen, Verdict v)
+        {
+            if (LogFolder == null || seen == null) return;
+            try
+            {
+                var ci = CultureInfo.InvariantCulture;
+                Directory.CreateDirectory(LogFolder);
+                string file = Path.Combine(LogFolder, "glances-" + DateTime.Now.ToString("yyyy-MM-dd", ci) + ".csv");
+                Func<double, string> d = x => double.IsInfinity(x) ? "-" : x.ToString("0.###", ci);
+                bool here = code == Glance.Face || (v != null && v.Here);
+                string line = DateTime.Now.ToString("HH:mm:ss", ci) + "," + code + "," + seen.Looked + "," + seen.Faces + ","
+                    + seen.Light.ToString("0.#", ci) + "," + (seen.Person < 0 ? "-" : seen.Person.ToString("0.###", ci)) + ","
+                    + (v == null ? "-,-,-" : d(v.DHere) + "," + d(v.DEmpty) + "," + v.By) + "," + (here ? "1" : "0");
+                if (!File.Exists(file)) File.AppendAllText(file, "time,code,looked,faces,light,person,dHere,dEmpty,by,here\r\n");
+                File.AppendAllText(file, line + "\r\n");
+            }
+            catch { }
         }
 
         /// <summary>The return watch ended: 1 = your face (back at once), anything else = it stopped looking.</summary>
         public string Watched(int code)
         {
             if (!Away || Glass || locked || TrueAway || code != Glance.Face) return null;
+            sinceFace = 0;
             string e = Return("seen");
             sinceLook = 0;   // still no input: the next glance comes one interval later, not at once
             return e;
@@ -279,6 +353,7 @@ namespace ThermalGuard
         string Leave(string why, bool turnScreenOff, bool watch = true, bool lightOff = false)
         {
             lightOff = lightOff || watch;
+            awaySeen = null;
             Away = true;
             AwaySince = DateTime.Now;
             awayFor = 0;
@@ -305,11 +380,27 @@ namespace ThermalGuard
         }
 
         /// <summary>Back, or the glass if you were away long enough for the lock.</summary>
-        string Return(string why) { return pinNeeded || LockDue ? ShowGlass(why) : Back(why); }
+        string Return(string why)
+        {
+            string lesson = QuickReturnLesson();
+            string e = pinNeeded || LockDue ? ShowGlass(why) : Back(why);
+            return lesson == null ? e : e + " · " + lesson;
+        }
+
+        /// <summary>Back within QuickReturnSeconds of a switch-off made by a glance: it was wrong, keep that glance as "here".</summary>
+        string QuickReturnLesson()
+        {
+            Seen seen = awaySeen;
+            awaySeen = null;
+            if (seen == null || awayFor > s.QuickReturnSeconds) return null;
+            string kept = memory.LearnHere(seen, "back in " + Math.Round(awayFor).ToString("0") + " s");
+            return kept != null ? "learned: " + kept : "not learned: it looks like an empty chair you taught";
+        }
 
         /// <summary>The glass over every screen; sound stays off and the video stays paused until the PIN.</summary>
         string ShowGlass(string why)
         {
+            awaySeen = null;   // a return: whatever comes now is not an empty chair
             Glass = true;
             pinNeeded = true;
             glassFor = 0;
@@ -338,6 +429,8 @@ namespace ThermalGuard
             bool endsTrueAway = TrueAway;
             if (TrueAway) { TrueAway = false; try { room.KeepAwake(false); } catch { } }
             Away = false;
+            awaySeen = null;
+            sinceFace = 0;
             misses = 0;
             sinceLook = Never;
             try { room.StopWatch(); } catch { }

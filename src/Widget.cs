@@ -253,6 +253,7 @@ namespace ThermalGuard
         string shownLive;
         readonly Room room;
         readonly Presence presence;
+        readonly Memory memory;
         Door door;
         readonly DetailCard detail = new DetailCard();
         readonly ContextMenuStrip menu;
@@ -306,7 +307,9 @@ namespace ThermalGuard
             if (live) { slow = new GpuSlow(); slow.Check(); }
             gov = new Governor(s, asus, slow);
             room = new Room(s);
-            presence = new Presence(s, room);
+            // Kept examples and the glance log live in teach\ beside bin\ (numbers only); the snapshot copy keeps nothing.
+            memory = new Memory(live ? Path.Combine(Settings.TeachFolder, "away-examples.json") : null);
+            presence = new Presence(s, room, memory) { LogFolder = live ? Settings.TeachFolder : null };
             if (live) Log.Prune();
 
             bool battery = OnBattery();
@@ -488,7 +491,7 @@ namespace ThermalGuard
                 lastPresenceTick = now;
                 Seen seen;
                 int? glance = room.Collect(out seen);
-                if (glance.HasValue) Note(presence.Answer(glance.Value));
+                if (glance.HasValue) Note(presence.Answer(glance.Value, seen));
                 int? watched = room.CollectWatch();
                 if (watched.HasValue) Note(presence.Watched(watched.Value));
                 if (room.CollectUnlock()) Note(presence.Unlocked("PIN"));

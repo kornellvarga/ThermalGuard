@@ -1,2 +1,5 @@
 bin/
 *.png
+
+models/
+teach/

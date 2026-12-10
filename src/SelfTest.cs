@@ -109,14 +109,15 @@ namespace ThermalGuard
             public readonly Presence P;
             public readonly Settings S;
             public readonly Memory M = new Memory(null);
+            public readonly FakeBead B = new FakeBead();
             public readonly List<string> Events = new List<string>();
             public double T;
 
-            public Day(bool on = true, VideoAway video = VideoAway.Pause, bool pin = false, bool lockOn = true, double lockAfter = 20)
+            public Day(bool on = true, VideoAway video = VideoAway.Pause, bool pin = false, bool lockOn = true, double lockAfter = 20, bool teach = false)
             {
                 R.Pin = pin;
-                S = new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn, LockAfterSeconds = lockAfter };
-                P = new Presence(S, R, M);
+                S = new Settings { PresenceOn = on, AwayVideo = video, LockOn = lockOn, LockAfterSeconds = lockAfter, AwayTeach = teach };
+                P = new Presence(S, R, M, B);
                 P.Step(0);
             }
 
@@ -610,6 +611,8 @@ namespace ThermalGuard
             SeenChecks();
             MemoryChecks();
             LessonChecks();
+            TeachChecks();
+            BeadHttpChecks();
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

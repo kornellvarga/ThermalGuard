@@ -39,6 +39,10 @@ namespace ThermalGuard
             {
                 Environment.Exit(LookOnce(args.Length == 2 && args[1] == "-v"));
             }
+            if (args.Length == 1 && args[0] == "--bead-ask")   // one test question on the bead for 3 s, then withdrawn
+            {
+                Environment.Exit(BeadAsk());
+            }
             if (args.Length == 2 && args[0] == "--media")       // pause / resume what is playing
             {
                 Environment.Exit(MediaRun(args[1]));
@@ -68,6 +72,25 @@ namespace ThermalGuard
 
         // Kept apart so the widget itself never loads the camera code; only the short --look process does.
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        /// <summary>--bead-ask: checks the host takes Thermal Guard's question (never during his nap: it would ring).</summary>
+        static int BeadAsk()
+        {
+            var st = Settings.Load(false);
+            var bead = new BeadHttp(st.BeadHost, st.BeadKeyFile);
+            bool nap = bead.NapOn;
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < 3000) { System.Threading.Thread.Sleep(100); nap = bead.NapOn; }
+            if (nap) { Console.WriteLine("nap on: not asking"); return 2; }
+            bead.Ask("Test, no need to answer: " + Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
+            sw.Restart();
+            while (sw.ElapsedMilliseconds < 3000 && bead.State != "failed" && bead.State != "answered") System.Threading.Thread.Sleep(100);
+            string seen = bead.State;
+            if (seen == "open") bead.Withdraw();
+            System.Threading.Thread.Sleep(1000);
+            Console.WriteLine("asked: " + seen + (bead.Choice != null ? " (" + bead.Choice + ")" : "") + ", then " + bead.State);
+            return seen == "open" || seen == "answered" ? 0 : 1;
+        }
+
         static int LookOnce(bool verbose)
         {
             try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
@@ -309,7 +332,8 @@ namespace ThermalGuard
             room = new Room(s);
             // Kept examples and the glance log live in teach\ beside bin\ (numbers only); the snapshot copy keeps nothing.
             memory = new Memory(live ? Path.Combine(Settings.TeachFolder, "away-examples.json") : null);
-            presence = new Presence(s, room, memory) { LogFolder = live ? Settings.TeachFolder : null };
+            presence = new Presence(s, room, memory, live ? new BeadHttp(s.BeadHost, s.BeadKeyFile) : null)
+            { LogFolder = live ? Settings.TeachFolder : null };
             if (live) Log.Prune();
 
             bool battery = OnBattery();

@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace ThermalGuard
 {
@@ -258,6 +260,212 @@ namespace ThermalGuard
             Check("Lessons: every glance is one line of numbers in the teach folder, glances-<day>.csv", lines.Length >= 2
                 && lines[0] == "time,code,looked,faces,light,person,dHere,dEmpty,by,here" && lines[1].Contains(",0,4,0,80,0.8,-,-,body,1"),
                 "   " + string.Join("\r\n   ", lines.Take(3)));
+        }
+
+        /// <summary>A pretend bead: a test answers for him by setting State and Choice.</summary>
+        sealed class FakeBead : IBead
+        {
+            public string State { get; set; }
+            public string Choice { get; set; }
+            public bool NapOn { get; set; }
+            public bool Down;
+            public int Asked, Withdrawn;
+            public string Text;
+            public void Ask(string text, string[] choices, int ttl) { Asked++; Text = text; Choice = null; State = Down ? "failed" : "open"; }
+            public void Withdraw() { Withdrawn++; State = "gone"; }
+            public void Reset() { State = null; Choice = null; }
+            public void Says(string choice) { State = "answered"; Choice = choice; }
+        }
+
+        static void TeachChecks()
+        {
+            var b = MadeUp(0f, false, Fingerprint.Of(Room(false), 640, 480));
+            Func<Day, Day> ask = d => { for (int i = 0; i < 1800 && d.B.Asked == 0 && !d.P.Away; i++) d.Pass(2, Glance.NoFace, b); return d; };
+            Func<Day, string> story = d => d.Story() + "\r\n   bead: asked " + d.B.Asked + ", withdrawn " + d.B.Withdrawn + ", state " + (d.B.State ?? "-")
+                + "; kept " + d.M.HereCount + " here / " + d.M.EmptyCount + " empty";
+
+            var q = ask(new Day(teach: true));
+            string live = q.P.Live();
+            Check("Teach: an empty glance asks on the bead first, screen still on", q.B.Asked == 1 && q.P.Asking && !q.P.Away && !q.R.ScreenIsOff
+                && q.B.Text == "I wanted to switch off the screen. Was I right?" && live.StartsWith("asking on the bead"), story(q) + "\r\n   hover: " + live);
+            q.Pass(4, Glance.NoFace, b);
+            Check("Teach: no glance while the question is open", q.R.Looks == 1 && q.B.Asked == 1, story(q));
+
+            q = ask(new Day(teach: true));
+            q.B.Says("No, I'm here");
+            q.Pass(2, Glance.NoFace, b);
+            int looks = q.R.Looks;
+            q.Pass(8, Glance.NoFace, b);
+            bool waited = q.R.Looks == looks;
+            q.Pass(4, Glance.NoFace, b);
+            Check("Teach: 'No, I'm here' keeps it as here, no switch-off, next glance 10 s later", q.M.HereCount == 1 && !q.P.Away && waited
+                && q.R.Looks == looks + 1 && q.B.Asked == 1, story(q));
+
+            q = ask(new Day(teach: true));
+            q.B.Says("Yes, switch off");
+            q.Pass(2, Glance.NoFace, b);
+            Check("Teach: 'Yes' with no touch (the phone) = switch off, kept as empty", q.P.Away && q.R.ScreenIsOff && q.M.EmptyCount == 1
+                && q.M.HereCount == 0, story(q));
+
+            q = ask(new Day(teach: true)).Pass(2, Glance.NoFace, b).Touch().Pass(2, Glance.NoFace, b);
+            q.B.Says("Yes, switch off");
+            q.Pass(2, Glance.NoFace, b);
+            Check("Teach: 'Yes' clicked at the desk = switch off, nothing kept", q.P.Away && q.R.ScreenIsOff && q.M.EmptyCount == 0
+                && q.M.HereCount == 0, story(q));
+
+            q = ask(new Day(teach: true)).Pass(2, Glance.NoFace, b).Touch().Pass(6, Glance.NoFace, b);
+            Check("Teach: a touch within 10 s and no answer in 5 s = question withdrawn, kept as here", !q.P.Asking && !q.P.Away
+                && q.B.Withdrawn == 1 && q.M.HereCount == 1, story(q));
+            q = ask(new Day(teach: true)).Pass(14, Glance.NoFace, b).Touch().Pass(6, Glance.NoFace, b);
+            Check("Teach: a touch after 10 s and no answer = withdrawn, nothing kept", !q.P.Asking && !q.P.Away
+                && q.B.Withdrawn == 1 && q.M.HereCount == 0, story(q));
+
+            q = ask(new Day(teach: true)).Pass(20, Glance.NoFace, b);
+            bool timedOut = q.P.Away && q.R.ScreenIsOff && q.B.Withdrawn == 1;
+            q.Pass(2, Glance.NoFace, b).Touch();
+            Check("Teach: no answer in 20 s = switched off as before; back 3 s later = kept as here", timedOut && q.M.HereCount == 1, story(q));
+
+            q = new Day(teach: true);
+            q.B.NapOn = true;
+            q.PassUntilAway(Glance.NoFace, b);
+            Check("Teach: during his nap no question, away at once", q.P.Away && q.B.Asked == 0, story(q));
+
+            q = new Day(teach: true);
+            q.B.Down = true;
+            for (int i = 0; i < 3; i++) q.PassUntilAway(Glance.NoFace, b).Pass(30, Glance.NoFace, b).Touch();
+            Check("Teach: bead refuses (wrong key, host down) = away as before, said once", q.B.Asked == 3
+                && q.Events.Count(e => e.Contains("bead unreachable")) == 1 && q.Events.Count(e => e.StartsWith("away") || e.Contains("  away")) == 3, story(q));
+
+            q = ask(new Day(teach: true));
+            q.Note(q.P.SetLocked(true));
+            Check("Teach: Windows locked while asking = withdrawn, nothing kept, away (locked)", !q.P.Asking && q.P.Away && q.B.Withdrawn == 1
+                && q.M.HereCount == 0 && q.M.EmptyCount == 0 && q.Events.Any(e => e.Contains("away (locked)")), story(q));
+            q = ask(new Day(teach: true));
+            q.Note(q.P.SetTrueAway(true, "phone"));
+            Check("Teach: true away while asking = withdrawn, nothing kept", !q.P.Asking && q.P.TrueAway && q.B.Withdrawn == 1
+                && q.M.HereCount == 0 && q.M.EmptyCount == 0, story(q));
+
+            q = ask(new Day(teach: true, pin: true));
+            q.Note(q.P.LockNow());
+            Check("Teach: Lock now while asking = withdrawn, the glass as before", !q.P.Asking && q.P.Glass && q.B.Withdrawn == 1, story(q));
+            q = ask(new Day(teach: true));
+            q.Note(q.P.Release());
+            Check("Teach: the widget closing while asking = withdrawn", !q.P.Asking && q.B.Withdrawn == 1, story(q));
+
+            q = new Day().PassUntilAway(Glance.NoFace, b);
+            Check("Teach: off = never asks", q.P.Away && q.B.Asked == 0, story(q));
+        }
+
+        /// <summary>A pretend Bead host on a free local port: answers each request with what the handler returns.</summary>
+        sealed class FakeHost : IDisposable
+        {
+            readonly System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            public readonly List<string> Seen = new List<string>();   // "METHOD path | cookie | body"
+            public Func<string, string, string, string> Answer;     // (method, path, cookie) -> "401" or a JSON body
+            public int Port { get { return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port; } }
+
+            public FakeHost()
+            {
+                listener.Start();
+                new System.Threading.Thread(Serve) { IsBackground = true }.Start();
+            }
+
+            void Serve()
+            {
+                while (true)
+                {
+                    System.Net.Sockets.TcpClient c;
+                    try { c = listener.AcceptTcpClient(); } catch { return; }
+                    try
+                    {
+                        using (c)
+                        {
+                            var n = c.GetStream();
+                            var head = new StringBuilder();
+                            while (!head.ToString().EndsWith("\r\n\r\n")) { int x = n.ReadByte(); if (x < 0) break; head.Append((char)x); }
+                            string[] lines = head.ToString().Split(new[] { "\r\n" }, StringSplitOptions.None);
+                            string[] first = lines[0].Split(' ');
+                            string cookie = "", expect = "";
+                            int length = 0;
+                            foreach (string l in lines)
+                            {
+                                if (l.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase)) cookie = l.Substring(7).Trim();
+                                if (l.StartsWith("Expect:", StringComparison.OrdinalIgnoreCase)) expect = l.Substring(7).Trim();
+                                if (l.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(l.Substring(15).Trim());
+                            }
+                            var body = new byte[length];
+                            for (int got = 0; got < length; ) { int k = n.Read(body, got, length - got); if (k <= 0) break; got += k; }
+                            string text = Encoding.UTF8.GetString(body);
+                            lock (Seen) Seen.Add(first[0] + " " + first[1] + " | " + cookie + " | " + text);
+                            string a = expect.Length > 0 ? "400" : Answer(first[0], first[1], cookie);
+                            string status = a == "401" ? "401 Unauthorized" : a == "400" ? "400 Bad Request" : "200 OK";
+                            string payload = a == "401" || a == "400" ? "{\"error\":\"no\"}" : a;
+                            byte[] o = Encoding.UTF8.GetBytes("HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
+                                + Encoding.UTF8.GetByteCount(payload) + "\r\nConnection: close\r\n\r\n" + payload);
+                            n.Write(o, 0, o.Length);
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            public void Dispose() { try { listener.Stop(); } catch { } }
+        }
+
+        static bool WaitFor(Func<bool> done, int ms)
+        {
+            var sw = Stopwatch.StartNew();
+            while (!done() && sw.ElapsedMilliseconds < ms) System.Threading.Thread.Sleep(20);
+            return done();
+        }
+
+        static void BeadHttpChecks()
+        {
+            string keyFile = Path.Combine(Path.GetDirectoryName(TempFile("beadkey")), "key.txt");
+            File.WriteAllText(keyFile, "k3y\r\n");
+            using (var host = new FakeHost())
+            {
+                int polls = 0;
+                host.Answer = (m, path, cookie) =>
+                {
+                    if (cookie != "pr_key=k3y") return "401";
+                    if (m == "POST" && path == "/api/bead/ask") return "{\"id\":\"q-1\"}";
+                    if (m == "GET" && path.StartsWith("/api/bead/answer?id=q-1"))
+                        return ++polls < 2 ? "{\"id\":\"q-1\",\"state\":\"open\",\"choice\":null}" : "{\"id\":\"q-1\",\"state\":\"answered\",\"choice\":\"No, I'm here\"}";
+                    if (m == "GET" && path == "/api/bead/nap") return "{\"nap\":{\"id\":\"n-1\",\"left\":300,\"state\":\"on\"}}";
+                    return "{\"ok\":true}";
+                };
+                var bead = new BeadHttp("http://127.0.0.1:" + host.Port, keyFile);
+                bead.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
+                bool answered = WaitFor(() => bead.State == "answered", 8000);
+                string ask;
+                lock (host.Seen) ask = host.Seen.Count > 0 ? host.Seen[0] : "";
+                Check("Bead: asks with its key and the question, polls, reads the answer", answered && bead.Choice == "No, I'm here"
+                    && ask.StartsWith("POST /api/bead/ask | pr_key=k3y | ") && ask.Contains("\"from\":\"Thermal Guard\"")
+                    && ask.Contains("\"choices\":[\"No, I\\u0027m here\",\"Yes, switch off\"]") && ask.Contains("\"ttl\":60"),
+                    "   state " + bead.State + ", choice " + bead.Choice + "\r\n   " + string.Join("\r\n   ", host.Seen));
+
+                bool first = bead.NapOn;
+                bool later = WaitFor(() => bead.NapOn, 3000);
+                Check("Bead: reads his nap from the host (in the background)", !first && later, "   first " + first + ", later " + later);
+
+                host.Answer = (m, path, cookie) => path.StartsWith("/api/bead/answer") ? "{\"id\":\"q-2\",\"state\":\"open\"}"
+                    : m == "POST" && path == "/api/bead/ask" ? "{\"id\":\"q-2\"}" : "{\"ok\":true}";
+                bead.Reset();
+                bead.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
+                WaitFor(() => bead.State == "open", 3000);
+                bead.Withdraw();
+                bool withdrawn = WaitFor(() => { lock (host.Seen) return host.Seen.Any(l => l.StartsWith("POST /api/bead/withdraw") && l.Contains("\"id\":\"q-2\"")); }, 3000);
+                Check("Bead: a withdrawn question is withdrawn on the host", withdrawn && bead.State == "gone", "   state " + bead.State);
+
+                host.Answer = (m, path, cookie) => "401";
+                var refused = new BeadHttp("http://127.0.0.1:" + host.Port, keyFile);
+                refused.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
+                Check("Bead: a refused key = failed", WaitFor(() => refused.State == "failed", 5000), "   state " + refused.State);
+            }
+            var closed = new BeadHttp("http://127.0.0.1:1", keyFile);
+            closed.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
+            Check("Bead: no host = failed", WaitFor(() => closed.State == "failed", 8000), "   state " + closed.State);
         }
 
         static void BodyChecks()

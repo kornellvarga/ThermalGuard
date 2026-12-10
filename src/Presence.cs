@@ -47,6 +47,10 @@ namespace ThermalGuard
     /// A glance without a face goes to the judges (Memory): a person in the chair or a kept "here" example keeps you
     /// here for a while; a kept "empty" one means away. Lessons: back within QuickReturnSeconds of a switch-off made
     /// by a glance = it was wrong, that glance is kept as "here"; away LongAwayMinutes = it was right, kept as "empty".
+    /// Teach mode (AwayTeach): before the screen goes off, the bead asks "Was I right?" and the screen stays on while
+    /// it waits. "No, I'm here" keeps the glance as "here"; "Yes" switches off (kept as "empty" when nobody touched the
+    /// PC, so the answer came from the phone); a touch with no answer withdraws it; no answer at all switches off as
+    /// before. No question during his nap or when the bead does not answer.
     /// </summary>
     sealed class Presence
     {
@@ -55,6 +59,17 @@ namespace ThermalGuard
         readonly Settings s;
         readonly IRoom room;
         readonly Memory memory;
+        readonly IBead bead;
+
+        public const string TeachQuestion = "I wanted to switch off the screen. Was I right?";
+        public const string TeachNo = "No, I'm here", TeachYes = "Yes, switch off";
+        const double AnswerAfterTouchSeconds = 5;   // a touch, then this long without an answer: he is here, withdraw
+        bool asking, beadDownSaid;
+        Seen askSeen;
+        string askWhy;
+        double askFor, touchedAt;
+        /// <summary>The bead is asking whether to switch the screen off; the screen stays on meanwhile.</summary>
+        public bool Asking { get { return asking; } }
 
         /// <summary>Where each glance's numbers go (glances-yyyy-MM-dd.csv); null = nowhere (the self-test).</summary>
         public string LogFolder;
@@ -77,11 +92,12 @@ namespace ThermalGuard
         bool locked, weMuted, weBlacked, wePaused, pinNeeded;
         int lightLevel = -1;   // keyboard level to put back, or -1
 
-        public Presence(Settings s, IRoom room, Memory memory = null)
+        public Presence(Settings s, IRoom room, Memory memory = null, IBead bead = null)
         {
             this.s = s;
             this.room = room;
             this.memory = memory ?? new Memory(null);
+            this.bead = bead;
         }
 
         bool LockDue
@@ -127,7 +143,8 @@ namespace ThermalGuard
                 return Math.Min(idle, glassFor) >= GlassDarkSeconds ? Dark() : null;
             }
             if (pinNeeded) return input ? ShowGlass("input") : null;   // armed: only the PIN brings the desktop back
-            if (!s.PresenceOn && !TrueAway) return Away ? Back("away check turned off") : null;
+            if (!s.PresenceOn && !TrueAway) { StopAsking(); return Away ? Back("away check turned off") : null; }
+            if (asking) return StepAsking(input, dt);
             if (Away)
             {
                 string armed = null;
@@ -141,6 +158,7 @@ namespace ThermalGuard
             }
             if (TrueAway) return null;   // never a glance in true away
             if (idle < s.AwayIdleSeconds) { misses = 0; sinceLook = Never; paused = lastSeen = null; return null; }
+            if (s.AwayTeach && bead != null) { bool nap = bead.NapOn; }   // keeps the nap state fresh (read every 30 s at most)
 
             if (phoneFor > 0) { misses = 0; sinceLook = Never; paused = "your phone is watching"; return null; }
 
@@ -160,6 +178,7 @@ namespace ThermalGuard
         public string Live()
         {
             if (Glass) return "back, waiting for your PIN";
+            if (asking) return "asking on the bead (" + Secs(s.AwayTeachAskSeconds - askFor) + ")";
             if (!s.PresenceOn && !Away) return "off";
             if (locked) return "locked: sound and light off";
             if (Away) return "away since " + AwaySince.ToString("HH:mm") + (wePaused ? ", video paused" : "") +
@@ -202,7 +221,7 @@ namespace ThermalGuard
         /// <summary>A glance finished, with what it saw (numbers only; null = only the code).</summary>
         public string Answer(int code, Seen seen)
         {
-            if (!s.PresenceOn || locked || Away || TrueAway || phoneFor > 0) return null;
+            if (!s.PresenceOn || locked || Away || TrueAway || phoneFor > 0 || asking) return null;
             if (room.IdleSeconds < s.AwayIdleSeconds) { misses = 0; return null; }   // came back during the glance
             lastSeen = code == Glance.Face ? "saw you" : code == Glance.Dark ? "too dark" : code == Glance.Busy ? "camera busy"
                      : code == Glance.Failed ? "glance failed" : "nobody";
@@ -226,9 +245,106 @@ namespace ThermalGuard
             if (++misses < s.AwayMisses) return null;
             string why = (code == Glance.Dark ? "dark, no face " : "no face ") + misses + "x"
                        + (v != null && v.By != "none" ? ", " + (v.By == "veto" ? "like an empty chair" : v.By == "cap" ? "no input " + Duration(Math.Round(Math.Min(sinceFace, room.IdleSeconds) / 60) * 60) : v.By) : "");
+            if (s.AwayTeach && bead != null && code == Glance.NoFace && seen != null)
+            {
+                bool nap;
+                try { nap = bead.NapOn; } catch { nap = true; }
+                if (!nap) return StartAsking(why, seen);
+            }
             string left = Leave(why, true);
             awaySeen = code == Glance.NoFace ? seen : null;
             return left;
+        }
+
+        // --- teach mode -----------------------------------------------------------------------------------------
+
+        string StartAsking(string why, Seen seen)
+        {
+            asking = true; askSeen = seen; askWhy = why; askFor = 0; touchedAt = -1;
+            try { bead.Reset(); bead.Ask(TeachQuestion, new[] { TeachNo, TeachYes }, 60); } catch { }
+            string st = SafeState();
+            if (st == "failed") return BeadDown();
+            return null;   // nothing changed on screen yet; the answer (or the time) decides
+        }
+
+        string SafeState() { try { return bead.State; } catch { return "failed"; } }
+
+        /// <summary>While the question is open: no glances; an answer, a touch or the time decides.</summary>
+        string StepAsking(bool input, double dt)
+        {
+            askFor += dt;
+            if (input && touchedAt < 0) touchedAt = askFor;
+            string st = SafeState(), choice = null;
+            if (st == "open" || st == "answered") beadDownSaid = false;
+            if (st == "answered") try { choice = bead.Choice; } catch { }
+            if (choice == TeachNo)
+            {
+                Seen seen = askSeen;
+                StopAsking(false);
+                misses = 0; sinceLook = 0; sinceFace = 0;   // he said he is here: a sure sign, like his face
+                string kept = memory.LearnHere(seen, "teach: " + TeachNo);
+                return "teach: you said you're here, screen stays on" + (kept != null ? " · learned: " + kept : " · not learned: it looks like an empty chair you taught");
+            }
+            if (choice == TeachYes)
+            {
+                Seen seen = askSeen;
+                bool fromDesk = touchedAt >= 0;
+                StopAsking(false);
+                string kept = fromDesk ? null : memory.LearnEmpty(seen, "teach: " + TeachYes);
+                string left = Leave(askWhy + ", you said yes", true);
+                return left + (kept != null ? " · learned: " + kept : "");
+            }
+            if (touchedAt >= 0 && (askFor - touchedAt >= AnswerAfterTouchSeconds || st == "failed" || st == "gone"))
+                return TouchedNoAnswer();
+            if (st == "failed") return BeadDown();
+            if (touchedAt < 0 && (st == "gone" || askFor >= s.AwayTeachAskSeconds))
+            {
+                Seen seen = askSeen;
+                StopAsking();
+                string left = Leave(askWhy + ", no answer on the bead in " + Secs(askFor), true);
+                awaySeen = seen;   // a quick return after this still teaches "here"
+                return left;
+            }
+            return null;
+        }
+
+        /// <summary>He touched the PC and did not answer: he is here. A touch soon after the question is a lesson.</summary>
+        string TouchedNoAnswer()
+        {
+            Seen seen = askSeen;
+            double at = touchedAt;
+            StopAsking();
+            misses = 0;
+            if (at > s.QuickReturnSeconds) return "teach: you touched the PC " + Secs(at) + " after the question, it is withdrawn";
+            string kept = memory.LearnHere(seen, "teach: touched in " + Secs(at));
+            return "teach: you touched the PC, question withdrawn" + (kept != null ? " · learned: " + kept : "");
+        }
+
+        /// <summary>The bead did not take the question (wrong key, host down): away as before; said once until it works.</summary>
+        string BeadDown()
+        {
+            Seen seen = askSeen;
+            StopAsking(false);
+            string left = Leave(askWhy, true);
+            awaySeen = seen;
+            if (beadDownSaid) return left;
+            beadDownSaid = true;
+            return left + " · bead unreachable, switched off without asking";
+        }
+
+        /// <summary>Ends the question: withdrawn on the bead unless it was answered or already gone.</summary>
+        void StopAsking(bool withdraw = true)
+        {
+            if (!asking) return;
+            asking = false;
+            askSeen = null;
+            try
+            {
+                string st = bead.State;
+                if (withdraw && (st == "asking" || st == "open")) bead.Withdraw();
+                bead.Reset();
+            }
+            catch { }
         }
 
         /// <summary>One line of numbers per glance, for tuning: never a picture.</summary>
@@ -264,6 +380,7 @@ namespace ThermalGuard
         /// <summary>Windows locked or unlocked. Locked counts as away; Windows turns the screen off itself.</summary>
         public string SetLocked(bool on)
         {
+            if (on) StopAsking();
             locked = on;
             if (!on && (Glass || pinNeeded)) return Unlocked("Windows unlocked");   // Windows checked who you are
             if (!on && TrueAway) return Back("unlocked");   // a return ends true away, whatever the away check says
@@ -292,6 +409,7 @@ namespace ThermalGuard
         public string SetTrueAway(bool on, string why)
         {
             if (on == TrueAway) return null;
+            if (on) StopAsking();
             if (!on)
             {
                 TrueAway = false;
@@ -346,6 +464,7 @@ namespace ThermalGuard
         /// <summary>The widget is closing: put back whatever is still off.</summary>
         public string Release()
         {
+            StopAsking();
             if (Glass || pinNeeded) return Unlocked("widget closed");
             return Away ? Back("widget closed") : null;
         }
@@ -353,6 +472,7 @@ namespace ThermalGuard
         string Leave(string why, bool turnScreenOff, bool watch = true, bool lightOff = false)
         {
             lightOff = lightOff || watch;
+            StopAsking();   // any way of leaving ends an open question (it was answered or decided before)
             awaySeen = null;
             Away = true;
             AwaySince = DateTime.Now;

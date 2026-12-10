@@ -88,7 +88,41 @@ zones go dark while everything keeps running. The cover never takes the keyboard
   laptop the screen lights your face, so the camera sees you with the lights off; an empty dark room shows
   nothing. With the screen black the camera cannot see you come back in the dark; a touch does.
 - **Hover card**: the Away line counts down to the next glance ("first glance in 7 s", "glancing now",
-  "next glance in 10 s · saw you"), or says why it is paused or since when you are away.
+  "next glance in 10 s · saw you"), or says why it is paused or since when you are away. The Here line says how
+  sure the last glance was that you are here and why ("80 % · body", "71 % · like your examples", "face",
+  "nobody"), "teaching" while teach mode is on, and how many examples it keeps.
+- **Without a face, two more judges look at the same frame** (only when the face finder found nothing, and the frame
+  is light enough):
+  - **Body**: a small person finder and a 17-point body model (OpenMMLab YOLOX-nano and RTMPose-t, run on the CPU by
+    Windows' own Windows ML, one thread). A person in the chair with a score of at least 60 % (`AwayBodyBar`) keeps
+    you here: head turned to the other monitor, eating, looking down. It holds for up to 15 min after your last input
+    or face (`AwayBodyMaxMinutes`), so a coat on the chair cannot keep the screen on all night. The models are not in
+    the repository: `powershell -File tools\get_models.ps1` fetches them once (16 MB, SHA-256 checked) into `models\`.
+    Without them this judge is off and the rest works as before.
+  - **Your examples**: each glance also makes a 96-number fingerprint of the shapes in the frame (edges in a 4×3
+    grid, the same in dim or bright light) and compares it, with the body points, to examples it kept. Near a "here"
+    example = you are here, for up to 3 min after your last input or face (`AwayExampleMaxMinutes`). Near an "empty"
+    example = away, whatever the body judge says.
+- **It learns from you, always** (teach mode or not):
+  - Back within **10 s** of a switch-off (`QuickReturnSeconds`), by a touch or by your face: it was wrong, and the
+    glance that switched off is kept as "here". Not when that glance looks like a chair you taught as empty.
+  - Away **5 min** after a switch-off (`LongAwayMinutes`): it was right; the glance is kept as "empty", and "here"
+    examples that look like it are deleted.
+  - Locking Windows, true away or Lock now teach nothing.
+- **Teach mode** (right-click > Teach the away check; `AwayTeach`, off by default): before the screen goes off, the
+  Bead (desk bead and phone, the first answer wins) asks "I wanted to switch off the screen. Was I right?" and the
+  screen stays on while it waits:
+  - **No, I'm here**: kept as "here", the screen stays on.
+  - **Yes, switch off**: off at once; kept as "empty" when nobody touched the PC (so the answer came from the
+    phone, away from the desk).
+  - A touch and no answer within 5 s: the question is withdrawn; kept as "here" when the touch came within 10 s.
+  - No answer in 20 s (`AwayTeachAskSeconds`): off as before (and a quick return still teaches).
+  - Never during your nap (a question would ring its alarm), and when the Bead does not answer (wrong key, host
+    off) it switches off as before and says so once in the log.
+- **What it keeps**: numbers only, in `teach\` beside `bin\` (git-ignored, never sent): `away-examples.json` (at most
+  200 "here" and 200 "empty" examples: the 17 body points, the fingerprint, the person score, the light, when and
+  which lesson) and `glances-<day>.csv` (per glance: frames looked at, faces, light, person score, distances, which
+  judge decided). No picture, ever. Right-click > **Forget what it learned** deletes both.
 - **The picture never leaves memory**: no file, no window, no network. Glances and the watch run in their
   own short-lived, low-priority processes that open the camera read-only (they never take the camera from
   a call). Only the laptop's own front camera is used, never a virtual camera (for example a phone's camera
@@ -96,7 +130,8 @@ zones go dark while everything keeps running. The cover never takes the keyboard
 - **The camera light** comes on for every glance and stays on while it watches for your return. It is wired
   to the camera; there is no infrared or presence sensor on this laptop that could see you without it.
 - **Cost, measured**: a glance takes about 2-4 s and 0.5 s of CPU time on one core, and about 60-70 MB of
-  memory that is freed the moment it exits: at one per 10 s, about 5 % of one core, under 0.2 % of the whole
+  memory that is freed the moment it exits (a glance without a face also runs the body judge: 0.3-0.7 s more
+  CPU and time, measured, up to about 140 MB): at one per 10 s, about 5 % of one core, under 0.2 % of the whole
   CPU, and only while you sit still or are away. The widget's own away ticks (four a second) and drawing use
   about 0.7 % of one core and 10 MB; it never loads the camera code itself.
 - **Lights**: the keyboard backlight only, through the ASUS keyboard's own command (the one Fn+F2/F3 sends).
@@ -201,10 +236,15 @@ Stop the running widget first (the exe is locked while it runs).
   present, no camera while on, the PIN ends it, switched off from the phone, off while the glass is up, no PIN,
   away check off, and while Windows is locked with the away check off, switched on, or on) and the phone's door
   (key, requests, junk; a request not started in time is dropped; the PIN only with the key), and unlocking from the
-  phone (3: unlocked and watching, watching a locked PC, wrong PINs counted together). Touches no hardware; exit
-  code 0 = all passed.
+  phone (3: unlocked and watching, watching a locked PC, wrong PINs counted together), and the away check's judges,
+  lessons and teach mode (body models on a sample picture, fingerprint, the SEEN line, kept examples, quick return,
+  long absence, every bead answer, a touch, no answer, nap, a refused bead, lock while asking, and the Bead's HTTP
+  calls against a pretend host). Touches no hardware; exit code 0 = all passed.
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
-  missing, 4 error. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`
+  missing, 4 error, and one `SEEN` line of numbers on stdout (frames, faces, light, person score, 17 points,
+  fingerprint). `--look -v` also prints times and runs the judges on a face too, to measure them while you sit there.
+  `--bead-ask` sends one test question to the Bead for 3 s (not during a nap). `build.ps1 -Out bin-dev` builds a test
+  copy while the widget runs from `bin\`. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`
   is gone (exit 0).
 - `bin\ThermalGuard.exe --snapshot out.png` draws the widget and its card in a few states to a PNG.
 - `bin\ThermalGuard.exe --glass out.png` draws the glass lock over the desktop wallpaper (not your screen):

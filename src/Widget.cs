@@ -522,7 +522,7 @@ namespace ThermalGuard
                 Note(presence.Step(dt));
                 if (detail.Visible)
                 {
-                    string live = presence.Live() + "|" + presence.LockLive();
+                    string live = presence.Live() + presence.HereLine() + "|" + presence.LockLive();
                     if (live != shownLive) { shownLive = live; detail.Redraw(gov, s, presence, Bounds); }
                 }
             }
@@ -762,6 +762,17 @@ namespace ThermalGuard
             var onTop = new ToolStripMenuItem("Always on top");
             var start = new ToolStripMenuItem("Start with Windows");
             var away = new ToolStripMenuItem("Away check (screen, sound, light off)");
+            var teach = new ToolStripMenuItem("Teach the away check (asks on the Bead)");
+            var forget = new ToolStripMenuItem("Forget what it learned");
+            teach.Click += (o, e) => { s.AwayTeach = !s.AwayTeach; s.Save(); Note("teach mode " + (s.AwayTeach ? "on" : "off")); };
+            forget.Click += (o, e) => Later(150, () =>
+            {
+                int n = memory.HereCount + memory.EmptyCount;
+                if (MessageBox.Show("Delete " + n + " examples and the glance logs?", "Thermal Guard", MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                memory.Forget();
+                Note("away check: forgot " + n + " examples and the glance logs");
+            });
             var video = new ToolStripMenuItem("When I leave a video playing");
             var videoItems = new[]
             {
@@ -832,7 +843,7 @@ namespace ThermalGuard
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(fan); m.Items.Add(slowItem);
             m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(away); m.Items.Add(video); m.Items.Add(glass); m.Items.Add(onTop); m.Items.Add(start);
+            m.Items.Add(away); m.Items.Add(teach); m.Items.Add(forget); m.Items.Add(video); m.Items.Add(glass); m.Items.Add(onTop); m.Items.Add(start);
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add("Open log folder", null, (o, e) => { Directory.CreateDirectory(Log.Folder); Process.Start("explorer.exe", "\"" + Log.Folder + "\""); });
             m.Items.Add("Edit rules…", null, (o, e) => Process.Start("notepad.exe", "\"" + Settings.FilePath + "\""));
@@ -848,6 +859,11 @@ namespace ThermalGuard
                 slowItem.Checked = slow.Allowed && s.GpuSlowdown;
                 start.Checked = Autostart;
                 away.Checked = s.PresenceOn;
+                teach.Checked = s.AwayTeach;
+                teach.Enabled = s.PresenceOn;
+                int learned = memory.HereCount + memory.EmptyCount;
+                forget.Text = "Forget what it learned (" + learned + " example" + (learned == 1 ? ")" : "s)");
+                forget.Enabled = learned > 0;
                 video.Enabled = s.PresenceOn;
             };
             return m;
@@ -951,7 +967,7 @@ namespace ThermalGuard
     /// <summary>The hover card with the numbers behind the widget.</summary>
     sealed class DetailCard : LayeredForm
     {
-        public const float W = 262, H = 176;
+        public const float W = 262, H = 194;
         readonly Font label = new Font(Look.FontName, 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
         readonly Font value = new Font(Look.FontName, 16f, FontStyle.Bold, GraphicsUnit.Pixel);
         readonly Font small = new Font(Look.FontName, 11.5f, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -1035,10 +1051,12 @@ namespace ThermalGuard
                 {
                     gr.DrawString("Away", label, dim, 14, 120);
                     gr.DrawString(p.Live(), small, text, new RectangleF(52, 120, W - 62, 16), sf);
-                    gr.DrawString("Lock", label, dim, 14, 138);
-                    gr.DrawString(p.LockLive(), small, text, new RectangleF(52, 138, W - 62, 16), sf);
+                    gr.DrawString("Here", label, dim, 14, 138);
+                    gr.DrawString(p.HereLine(), small, text, new RectangleF(52, 138, W - 62, 16), sf);
+                    gr.DrawString("Lock", label, dim, 14, 156);
+                    gr.DrawString(p.LockLive(), small, text, new RectangleF(52, 156, W - 62, 16), sf);
                     string last = g.LastSwitchTime.ToString("HH:mm") + "  " + g.LastSwitch;
-                    gr.DrawString(last, small, dim, new RectangleF(14, 156, W - 24, 16), sf);
+                    gr.DrawString(last, small, dim, new RectangleF(14, 174, W - 24, 16), sf);
                 }
             }
         }

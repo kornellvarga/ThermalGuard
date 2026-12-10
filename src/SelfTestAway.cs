@@ -354,6 +354,15 @@ namespace ThermalGuard
 
             q = new Day().PassUntilAway(Glance.NoFace, b);
             Check("Teach: off = never asks", q.P.Away && q.B.Asked == 0, story(q));
+
+            var person = MadeUp(0.8f, true, Fingerprint.Of(Room(true), 640, 480));
+            q = new Day(teach: true);
+            q.M.LearnHere(b, "test");
+            q.Pass(30, Glance.NoFace, person);
+            string here = q.P.HereLine();
+            var plain = new Day().Pass(30, Glance.Face);
+            Check("Card: the Here row shows the score, how, teaching and what it kept", here == "80 % · body · teaching · kept 1 here, 0 empty"
+                && plain.P.HereLine() == "face" && new Day().P.HereLine() == "no glance yet", "   '" + here + "', '" + plain.P.HereLine() + "'");
         }
 
         /// <summary>A pretend Bead host on a free local port: answers each request with what the handler returns.</summary>

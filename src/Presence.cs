@@ -75,6 +75,7 @@ namespace ThermalGuard
         public string LogFolder;
         /// <summary>What the judges made of the last glance without a face; null after a face.</summary>
         public Verdict LastVerdict { get; private set; }
+        int lastCode = -1;    // the last glance's answer (Glance codes), -1 before the first
         Seen awaySeen;        // the glance that switched the screen off: the lesson when we learn whether it was right
         double sinceFace;     // since the camera last saw your face (or you came back)
 
@@ -192,6 +193,23 @@ namespace ThermalGuard
             return lastSeen != null ? next + " · " + lastSeen : next;
         }
 
+        /// <summary>
+        /// The hover card's Here row: how sure the last glance was that you are here and why, whether teach mode is on,
+        /// and how many examples it keeps.
+        /// </summary>
+        public string HereLine()
+        {
+            var v = LastVerdict;
+            string head = v != null ? v.Percent + " % · " + (v.By == "body" ? "body" : v.By == "example" ? "like your examples"
+                                    : v.By == "veto" ? "like an empty chair" : v.By == "cap" ? "too long without input" : "nobody")
+                        : lastCode == Glance.Face ? "face" : lastCode < 0 ? "no glance yet" : lastCode == Glance.Dark ? "too dark"
+                        : lastCode == Glance.NoFace ? "nobody" : "no answer";
+            if (s.AwayTeach) head += " · teaching";
+            int here = memory.HereCount, empty = memory.EmptyCount;
+            if (here + empty > 0) head += " · kept " + here + " here, " + empty + " empty";
+            return head;
+        }
+
         /// <summary>The glass lock's state, for the hover card (counts down while you are away).</summary>
         public string LockLive()
         {
@@ -235,6 +253,7 @@ namespace ThermalGuard
                          : seen.Person >= 0 ? "nobody · person " + Math.Round(100 * seen.Person) + " %" : "nobody";
             }
             LastVerdict = v;
+            lastCode = code;
             LogGlance(code, seen, v);
             if (code == Glance.Face) { misses = 0; sinceFace = 0; return null; }
             if (v != null && v.Here) { misses = 0; return null; }

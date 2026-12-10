@@ -9,7 +9,7 @@ namespace ThermalGuard
     /// Runs the switching rules on made-up temperatures (no hardware is touched) and checks each switch happens
     /// when it should. ThermalGuard.exe --selftest report.txt; exit code 0 = all passed.
     /// </summary>
-    static class SelfTest
+    static partial class SelfTest
     {
         sealed class Run
         {
@@ -594,6 +594,8 @@ namespace ThermalGuard
                 Check("Door: a command not started in time is dropped, never run late", inTime.Code == 200 && late.Code == 503
                     && gone.Code == 503 && ran == 1, "   in time " + inTime.Code + ", late " + late.Code + ", gone " + gone.Code + ", ran " + ran + " time(s)");
             }
+
+            BodyChecks();
 
             report.Insert(0, (failed == 0 ? "ALL PASSED" : failed + " FAILED") + "\r\n\r\n");
             File.WriteAllText(path, report.ToString(), new UTF8Encoding(false));

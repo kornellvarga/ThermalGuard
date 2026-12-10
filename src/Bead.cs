@@ -37,6 +37,11 @@ namespace ThermalGuard
         volatile bool napOn;
         DateTime napChecked = DateTime.MinValue;
         int napBusy;
+        // The host locks every client out after a few wrong keys, so a refused key stops all calls for 10 minutes or
+        // until the key file changes (a new key).
+        public static readonly TimeSpan RefusedWait = TimeSpan.FromMinutes(10);
+        readonly object refusedGate = new object();
+        DateTime refusedUntil = DateTime.MinValue, refusedStamp;
 
         public BeadHttp(string host, string keyFile) { this.host = host.TrimEnd('/'); this.keyFile = keyFile; }
 
@@ -108,6 +113,22 @@ namespace ThermalGuard
         public void Reset() { Interlocked.Increment(ref generation); state = null; choice = null; id = null; }
 
         Dictionary<string, object> Call(string method, string path, Dictionary<string, object> body)
+        {
+            DateTime stamp = File.GetLastWriteTimeUtc(keyFile);
+            lock (refusedGate)
+                if (DateTime.UtcNow < refusedUntil && stamp == refusedStamp) throw new IOException("key refused; waiting for a new key");
+            try { return Send(method, path, body); }
+            catch (WebException e)
+            {
+                var r = e.Response as HttpWebResponse;
+                int code = r == null ? 0 : (int)r.StatusCode;
+                if (code == 401 || code == 403 || code == 429)
+                    lock (refusedGate) { refusedUntil = DateTime.UtcNow + RefusedWait; refusedStamp = stamp; }
+                throw;
+            }
+        }
+
+        Dictionary<string, object> Send(string method, string path, Dictionary<string, object> body)
         {
             string key = File.ReadAllText(keyFile).Trim();
             var req = (HttpWebRequest)WebRequest.Create(host + path);

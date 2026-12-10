@@ -65,7 +65,8 @@ namespace ThermalGuard
         public const string TeachNo = "No, I'm here", TeachYes = "Yes, switch off";
         const double AnswerAfterTouchSeconds = 5;   // a touch, then this long without an answer: he is here, withdraw
         bool asking, beadDownSaid;
-        Seen askSeen;
+        Seen askSeen;         // the glance the question is about (his answer always teaches)
+        Seen askLesson;       // the same glance for the lessons without an answer; null after a cap
         string askWhy;
         double askFor, touchedAt;
         /// <summary>The bead is asking whether to switch the screen off; the screen stays on meanwhile.</summary>
@@ -264,22 +265,25 @@ namespace ThermalGuard
             if (++misses < s.AwayMisses) return null;
             string why = (code == Glance.Dark ? "dark, no face " : "no face ") + misses + "x"
                        + (v != null && v.By != "none" ? ", " + (v.By == "veto" ? "like an empty chair" : v.By == "cap" ? "no input " + Duration(Math.Round(Math.Min(sinceFace, room.IdleSeconds) / 60) * 60) : v.By) : "");
+            // A switch-off forced by a time cap (body or example still said "here") is a safety limit, not evidence of
+            // an empty chair: no lesson comes from it unless he answers the bead himself.
+            Seen lesson = code == Glance.NoFace && (v == null || v.By != "cap") ? seen : null;
             if (s.AwayTeach && bead != null && code == Glance.NoFace && seen != null)
             {
                 bool nap;
                 try { nap = bead.NapOn; } catch { nap = true; }
-                if (!nap) return StartAsking(why, seen);
+                if (!nap) return StartAsking(why, seen, lesson);
             }
             string left = Leave(why, true);
-            awaySeen = code == Glance.NoFace ? seen : null;
+            awaySeen = lesson;
             return left;
         }
 
         // --- teach mode -----------------------------------------------------------------------------------------
 
-        string StartAsking(string why, Seen seen)
+        string StartAsking(string why, Seen seen, Seen lesson)
         {
-            asking = true; askSeen = seen; askWhy = why; askFor = 0; touchedAt = -1;
+            asking = true; askSeen = seen; askLesson = lesson; askWhy = why; askFor = 0; touchedAt = -1;
             try { bead.Reset(); bead.Ask(TeachQuestion, new[] { TeachNo, TeachYes }, 60); } catch { }
             string st = SafeState();
             if (st == "failed") return BeadDown();
@@ -301,7 +305,7 @@ namespace ThermalGuard
                 Seen seen = askSeen;
                 StopAsking(false);
                 misses = 0; sinceLook = 0; sinceFace = 0;   // he said he is here: a sure sign, like his face
-                string kept = memory.LearnHere(seen, "teach: " + TeachNo);
+                string kept = memory.LearnHere(seen, "teach: " + TeachNo, true);   // his own word overrules an "empty" example
                 return "teach: you said you're here, screen stays on" + (kept != null ? " · learned: " + kept : " · not learned: it looks like an empty chair you taught");
             }
             if (choice == TeachYes)
@@ -318,7 +322,7 @@ namespace ThermalGuard
             if (st == "failed") return BeadDown();
             if (touchedAt < 0 && (st == "gone" || askFor >= s.AwayTeachAskSeconds))
             {
-                Seen seen = askSeen;
+                Seen seen = askLesson;
                 StopAsking();
                 string left = Leave(askWhy + ", no answer on the bead in " + Secs(askFor), true);
                 awaySeen = seen;   // a quick return after this still teaches "here"
@@ -330,11 +334,11 @@ namespace ThermalGuard
         /// <summary>He touched the PC and did not answer: he is here. A touch soon after the question is a lesson.</summary>
         string TouchedNoAnswer()
         {
-            Seen seen = askSeen;
+            Seen seen = askLesson;
             double at = touchedAt;
             StopAsking();
             misses = 0;
-            if (at > s.QuickReturnSeconds) return "teach: you touched the PC " + Secs(at) + " after the question, it is withdrawn";
+            if (at > s.QuickReturnSeconds || seen == null) return "teach: you touched the PC " + Secs(at) + " after the question, it is withdrawn";
             string kept = memory.LearnHere(seen, "teach: touched in " + Secs(at));
             return "teach: you touched the PC, question withdrawn" + (kept != null ? " · learned: " + kept : "");
         }
@@ -342,7 +346,7 @@ namespace ThermalGuard
         /// <summary>The bead did not take the question (wrong key, host down): away as before; said once until it works.</summary>
         string BeadDown()
         {
-            Seen seen = askSeen;
+            Seen seen = askLesson;
             StopAsking(false);
             string left = Leave(askWhy, true);
             awaySeen = seen;
@@ -356,7 +360,7 @@ namespace ThermalGuard
         {
             if (!asking) return;
             asking = false;
-            askSeen = null;
+            askSeen = askLesson = null;
             try
             {
                 string st = bead.State;

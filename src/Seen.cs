@@ -78,6 +78,7 @@ namespace ThermalGuard
 
         public static float[] Of(byte[] gray, int w, int h)
         {
+            if (gray == null || w <= 0 || h <= 0 || gray.Length < (long)w * h) return new float[Length];   // padded or short buffer
             var small = new float[W * H];
             for (int y = 0; y < H; y++)
             {

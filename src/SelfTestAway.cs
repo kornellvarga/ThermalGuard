@@ -73,6 +73,11 @@ namespace ThermalGuard
                 Fingerprint.Of(new byte[640 * 480], 640, 480).All(v => v == 0)
                 && Fingerprint.Distance(new float[96], empty) == 1 && Fingerprint.Distance(new float[96], new float[96]) == 0, "");
 
+            float[] shortPrint = null; string shortErr = null;
+            try { shortPrint = Fingerprint.Of(new byte[10], 640, 480); } catch (Exception x) { shortErr = x.GetType().Name; }
+            Check("Fingerprint: a frame buffer shorter than its size = no fingerprint, never an error", shortErr == null && shortPrint != null
+                && shortPrint.Length == 96 && shortPrint.All(v => v == 0), "   " + (shortErr ?? "zeros"));
+
             var pts = new float[51];
             for (int i = 0; i < 51; i++) pts[i] = i / 51f;
             var s = new Seen { Code = Glance.NoFace, Looked = 4, Faces = 0, Light = 77.25f, Person = 0.8125f, Points = pts, Print = someone };
@@ -155,10 +160,24 @@ namespace ThermalGuard
             var v5 = new Memory(null).Judge(a, 15 * 60 + 1, st);
             Check("Memory: the body counts for 15 minutes since the last sure sign", !v5.Here && v5.By == "cap", show(v5));
 
+            var noPointsA = MadeUp(0f, false, Fingerprint.Of(Room(true), 640, 480));
+            double both = Memory.Distance(noPointsA, new Example { Here = false, Print = b.Print });
+            double print = Fingerprint.Distance(noPointsA.Print, b.Print);
+            Check("Memory: two glances without body points are as far apart as their fingerprints", Math.Abs(both - print) < 1e-6,
+                "   distance " + both.ToString("0.000") + ", fingerprints " + print.ToString("0.000"));
+
             m = new Memory(null);
             m.LearnEmpty(b, "test");
             string refused = m.LearnHere(b, "test");
             Check("Memory: a 'here' lesson on what was taught as empty is refused", refused == null && m.HereCount == 0 && m.EmptyCount == 1,
+                "   here " + m.HereCount + ", empty " + m.EmptyCount);
+            string second = m.LearnHere(b, "test");
+            Check("Memory: refused twice on the same empty example = that example goes, here is kept", second != null && m.HereCount == 1
+                && m.EmptyCount == 0, "   here " + m.HereCount + ", empty " + m.EmptyCount);
+            m = new Memory(null);
+            m.LearnEmpty(b, "test");
+            string told = m.LearnHere(b, "teach: No, I'm here", true);
+            Check("Memory: his own 'No, I'm here' overrules an empty example at once", told != null && m.HereCount == 1 && m.EmptyCount == 0,
                 "   here " + m.HereCount + ", empty " + m.EmptyCount);
             m = new Memory(null);
             string kept = m.LearnHere(b, "test");
@@ -242,6 +261,19 @@ namespace ThermalGuard
             Check("Lessons: the body alone holds for 15 min without input, then away", q.P.Away && q.Events.Count == 1
                 && Near(q.Events[0], 15, 0.4) && q.P.LastVerdict.By == "cap", q);
 
+            q = new Day().Pass(21 * 60, Glance.NoFace, a);
+            bool capped = q.P.Away;
+            q.Touch().Pass(60, Glance.NoFace, a);
+            Check("Lessons: switched off by the 15 min limit while he reads = no 'empty' lesson; touched, his pose is here again",
+                capped && q.M.EmptyCount == 0 && !q.P.Away, q);
+            q = new Day();
+            q.M.LearnEmpty(b, "test");
+            q.PassUntilAway(Glance.NoFace, b).Pass(2, Glance.NoFace, b).Touch();
+            bool firstRefused = q.M.EmptyCount == 1 && q.M.HereCount == 0;
+            q.PassUntilAway(Glance.NoFace, b).Pass(2, Glance.NoFace, b).Touch();
+            Check("Lessons: two quick returns on a glance taught as empty = that example goes, here is kept", firstRefused
+                && q.M.EmptyCount == 0 && q.M.HereCount == 1, q);
+
             q = new Day();
             q.S.AwayMisses = 2;
             for (int i = 0; i < 30 && q.R.Looks == 0; i++) q.Pass(2, Glance.NoFace, b);
@@ -290,6 +322,14 @@ namespace ThermalGuard
                 && q.B.Text == "I wanted to switch off the screen. Was I right?" && live.StartsWith("asking on the bead"), story(q) + "\r\n   hover: " + live);
             q.Pass(4, Glance.NoFace, b);
             Check("Teach: no glance while the question is open", q.R.Looks == 1 && q.B.Asked == 1, story(q));
+
+            q = new Day(teach: true);
+            q.M.LearnEmpty(b, "a wrong phone yes");
+            ask(q);
+            q.B.Says("No, I'm here");
+            q.Pass(60, Glance.NoFace, b);
+            Check("Teach: 'No, I'm here' on a glance taught as empty overrules it, no more questions", q.M.HereCount == 1 && q.M.EmptyCount == 0
+                && q.B.Asked == 1 && !q.P.Away, story(q));
 
             q = ask(new Day(teach: true));
             q.B.Says("No, I'm here");
@@ -471,6 +511,22 @@ namespace ThermalGuard
                 var refused = new BeadHttp("http://127.0.0.1:" + host.Port, keyFile);
                 refused.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
                 Check("Bead: a refused key = failed", WaitFor(() => refused.State == "failed", 5000), "   state " + refused.State);
+                int before;
+                lock (host.Seen) { host.Seen.Clear(); }
+                bool napAfter = refused.NapOn;
+                System.Threading.Thread.Sleep(500);
+                refused.Reset();
+                refused.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
+                WaitFor(() => refused.State == "failed", 3000);
+                System.Threading.Thread.Sleep(300);
+                lock (host.Seen) before = host.Seen.Count;
+                File.WriteAllText(keyFile, "k3y-new");
+                File.SetLastWriteTimeUtc(keyFile, DateTime.UtcNow.AddSeconds(5));
+                refused.Reset();
+                refused.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);
+                bool retried = WaitFor(() => { lock (host.Seen) return host.Seen.Count > before; }, 3000);
+                Check("Bead: after a refused key, no more knocking (the host locks everyone out) until the key file changes",
+                    before == 0 && retried && refused.State == "failed", "   calls while refused " + before + ", after the key changed: " + (retried ? "tried again" : "nothing"));
             }
             var closed = new BeadHttp("http://127.0.0.1:1", keyFile);
             closed.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60);

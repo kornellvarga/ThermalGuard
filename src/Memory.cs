@@ -14,6 +14,7 @@ namespace ThermalGuard
         public DateTime At;
         public bool Here;          // true: he was here; false: the place was empty
         public string How;         // which lesson kept it ("quick return 4 s", "teach: No, I'm here", ...)
+        public int Doubts;         // "empty" only: quick returns it refused; the second one deletes it
         public float Person, Light;
         public float[] Points;     // 51 or null
         public float[] Print;      // 96
@@ -85,18 +86,32 @@ namespace ThermalGuard
             return v;
         }
 
-        /// <summary>Keeps the glance as "he was here"; null (nothing kept) when it matches a kept "empty" one.</summary>
-        public string LearnHere(Seen s, string how)
+        /// <summary>
+        /// Keeps the glance as "he was here". When it matches kept "empty" examples: his own answer (overrule) deletes
+        /// them; a quick return only doubts them and keeps nothing (null), and an example doubted twice is deleted.
+        /// No wrong "empty" example lasts beyond his saying so, or beyond two quick returns.
+        /// </summary>
+        public string LearnHere(Seen s, string how, bool overrule = false)
         {
             if (s == null || s.Print == null) return null;
+            int dropped;
+            bool kept;
             lock (gate)
             {
                 double rEmpty = RadiusLocked(false);
-                if (examples.Any(e => !e.Here && Distance(s, e) <= rEmpty)) return null;
-                Add(s, true, how);
+                var near = examples.Where(e => !e.Here && Distance(s, e) <= rEmpty).ToList();
+                if (!overrule) foreach (var e in near) e.Doubts++;
+                var gone = overrule ? near : near.Where(e => e.Doubts >= 2).ToList();
+                foreach (var e in gone) examples.Remove(e);
+                dropped = gone.Count;
+                if (dropped > 0) radiusHere = radiusEmpty = null;
+                kept = gone.Count == near.Count;
+                if (kept) Add(s, true, how);
             }
             SaveSoon();
-            return "kept as here (" + how + "), " + HereCount + " here / " + EmptyCount + " empty";
+            if (!kept) return null;
+            return "kept as here (" + how + ")" + (dropped > 0 ? ", " + dropped + " empty example(s) it matched deleted" : "")
+                + ", " + HereCount + " here / " + EmptyCount + " empty";
         }
 
         /// <summary>Keeps the glance as "the place was empty", deleting every "here" example it matches.</summary>
@@ -180,10 +195,14 @@ namespace ThermalGuard
 
         public static double Distance(Seen s, Example e) { return Distance(s.Print, s.Points, e.Print, e.Points); }
 
-        /// <summary>Half the fingerprint distance, half how far the body points moved; 0 the same, 1 nothing alike.</summary>
+        /// <summary>
+        /// Half the fingerprint distance, half how far the body points moved; 0 the same, 1 nothing alike. With no body
+        /// points on either side, the fingerprint alone (else two point-less glances would look twice as alike).
+        /// </summary>
         static double Distance(float[] printA, float[] pointsA, float[] printB, float[] pointsB)
         {
             double print = printA == null || printB == null ? 1 : Fingerprint.Distance(printA, printB);
+            if (!Visible(pointsA) && !Visible(pointsB)) return print;
             return 0.5 * print + 0.5 * PointsDistance(pointsA, pointsB);
         }
 
@@ -229,7 +248,7 @@ namespace ThermalGuard
             {
                 var list = all.Select(e => (object)new Dictionary<string, object>
                 {
-                    { "at", e.At.ToString("o", CultureInfo.InvariantCulture) }, { "here", e.Here }, { "how", e.How },
+                    { "at", e.At.ToString("o", CultureInfo.InvariantCulture) }, { "here", e.Here }, { "how", e.How }, { "doubts", e.Doubts },
                     { "person", Round(e.Person) }, { "light", Round(e.Light) },
                     { "points", e.Points == null ? null : e.Points.Select(Round).ToArray() },
                     { "print", e.Print.Select(Round).ToArray() }
@@ -265,6 +284,7 @@ namespace ThermalGuard
                         {
                             At = DateTime.Parse((string)d["at"], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind),
                             Here = (bool)d["here"], How = d.ContainsKey("how") ? (string)d["how"] ?? "" : "",
+                            Doubts = d.ContainsKey("doubts") ? Convert.ToInt32(d["doubts"], CultureInfo.InvariantCulture) : 0,
                             Person = Convert.ToSingle(d["person"], CultureInfo.InvariantCulture),
                             Light = Convert.ToSingle(d["light"], CultureInfo.InvariantCulture),
                             Points = Floats(d.ContainsKey("points") ? d["points"] : null, 51),

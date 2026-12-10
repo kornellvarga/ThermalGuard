@@ -98,8 +98,9 @@ namespace ThermalGuard
                         // Let auto-exposure settle: skip the first frames (about half a second at this camera's 15 fps).
                         if (++seen < 8 && (DateTime.Now - started).TotalMilliseconds < 1500) return;
                         lock (gate) { if (want != w) return; want = null; }
-                        w.TrySetResult(new Frame { Gray = SoftwareBitmap.Convert(bmp, BitmapPixelFormat.Gray8),
-                                                   Color = SoftwareBitmap.Convert(bmp, BitmapPixelFormat.Bgra8) });
+                        SoftwareBitmap color = null;
+                        try { color = SoftwareBitmap.Convert(bmp, BitmapPixelFormat.Bgra8); } catch { }   // no colour = no body judge
+                        w.TrySetResult(new Frame { Gray = SoftwareBitmap.Convert(bmp, BitmapPixelFormat.Gray8), Color = color });
                     }
                 };
                 var status = await reader.StartAsync();
@@ -131,7 +132,8 @@ namespace ThermalGuard
                     o.Seen.Looked = looked;
                     o.Seen.Faces = faces;
                     o.Seen.Light = (float)light;
-                    if (o.Code == NoFace || (o.Verbose && o.Code == Face)) Judge(last, o);   // -v: measure the judges live too
+                    // -v: measure the judges live too. A judge that fails leaves a plain "no face" glance, never a failed one.
+                    if (o.Code == NoFace || (o.Verbose && o.Code == Face)) try { Judge(last, o); } catch { o.Seen.Print = null; o.Seen.Points = null; o.Seen.Person = -1; }
                 }
                 finally { if (last != null) last.Dispose(); }
             }
@@ -144,6 +146,7 @@ namespace ThermalGuard
             int w = f.Gray.PixelWidth, h = f.Gray.PixelHeight;
             o.Seen.Print = Fingerprint.Of(Bytes(f.Gray, 1), w, h);
             o.PrintMs = t.ElapsedMilliseconds;
+            if (f.Color == null) return;
             t.Restart();
             var body = Body.Run(Bytes(f.Color, 4), f.Color.PixelWidth, f.Color.PixelHeight);
             o.BodyMs = t.ElapsedMilliseconds;

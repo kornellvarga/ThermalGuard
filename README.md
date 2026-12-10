@@ -105,14 +105,16 @@ zones go dark while everything keeps running. The cover never takes the keyboard
     example = away, whatever the body judge says.
 - **It learns from you, always** (teach mode or not):
   - Back within **10 s** of a switch-off (`QuickReturnSeconds`), by a touch or by your face: it was wrong, and the
-    glance that switched off is kept as "here". Not when that glance looks like a chair you taught as empty.
+    glance that switched off is kept as "here". If that glance looks like a chair kept as empty, the first quick return
+    only marks that example as doubtful; the second deletes it and keeps "here".
   - Away **5 min** after a switch-off (`LongAwayMinutes`): it was right; the glance is kept as "empty", and "here"
-    examples that look like it are deleted.
-  - Locking Windows, true away or Lock now teach nothing.
+    examples that look like it are deleted. Not when a time limit switched off while the body or your examples
+    still said "here" (a long read at the desk): that was a safety limit, not an empty chair.
+  - A switch-off by Windows' lock, true away or Lock now teaches nothing.
 - **Teach mode** (right-click > Teach the away check; `AwayTeach`, off by default): before the screen goes off, the
   Bead (desk bead and phone, the first answer wins) asks "I wanted to switch off the screen. Was I right?" and the
   screen stays on while it waits:
-  - **No, I'm here**: kept as "here", the screen stays on.
+  - **No, I'm here**: kept as "here" (your word overrules an "empty" example that looks like it), the screen stays on.
   - **Yes, switch off**: off at once; kept as "empty" when nobody touched the PC (so the answer came from the
     phone, away from the desk).
   - A touch and no answer within 5 s: the question is withdrawn; kept as "here" when the touch came within 10 s.

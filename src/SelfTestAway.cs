@@ -91,6 +91,123 @@ namespace ThermalGuard
                 && Seen.Parse(null) == null && Seen.Parse("SEEN 1 x y") == null, "");
         }
 
+        static Seen MadeUp(float person, bool points, float[] print, float light = 80)
+        {
+            var s = new Seen { Code = Glance.NoFace, Looked = 4, Faces = 0, Light = light, Person = person, Print = print };
+            if (points)
+            {
+                s.Points = new float[51];
+                for (int i = 0; i < 17; i++) { s.Points[i * 3] = 0.3f + i * 0.02f; s.Points[i * 3 + 1] = 0.2f + i * 0.04f; s.Points[i * 3 + 2] = 0.9f; }
+            }
+            return s;
+        }
+
+        static Seen With(Seen s, float person) { var c = Seen.Parse(s.ToLine()); c.Person = person; return c; }
+
+        static float[] RandomPrint(int seed)
+        {
+            var r = new Random(seed);
+            var f = new float[96];
+            for (int i = 0; i < 96; i++) f[i] = (float)r.NextDouble();
+            return f;
+        }
+
+        static string TempFile(string name)
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "tg-teach-" + Process.GetCurrentProcess().Id + "-" + name);
+            Directory.CreateDirectory(dir);
+            return Path.Combine(dir, "away-examples.json");
+        }
+
+        static void MemoryChecks()
+        {
+            var st = new Settings();
+            var a = MadeUp(0.8f, true, Fingerprint.Of(Room(true), 640, 480));
+            var b = MadeUp(0f, false, Fingerprint.Of(Room(false), 640, 480));
+            var a3 = With(a, 0.3f);
+            double ab = Memory.Distance(a, new Example { Here = true, Person = b.Person, Points = b.Points, Print = b.Print });
+            Check("Memory: the two made-up glances are far apart", ab > 0.5, "   distance " + ab.ToString("0.000"));
+
+            Func<Verdict, string> show = v => "   here " + v.Here + " by " + v.By + ", " + v.Percent + " %, dHere "
+                + v.DHere.ToString("0.000") + ", dEmpty " + v.DEmpty.ToString("0.000");
+            var m = new Memory(null);
+            var v1 = m.Judge(a, 60, st);
+            Check("Memory: a person in the chair is here (body)", v1.Here && v1.By == "body" && v1.Percent == 80, show(v1));
+            var v2 = m.Judge(a3, 60, st);
+            Check("Memory: a weak person score alone is a miss", !v2.Here && v2.By == "none", show(v2));
+
+            m = new Memory(null);
+            string learned = m.LearnHere(a3, "test");
+            var v3 = m.Judge(a3, 60, st);
+            Check("Memory: a kept 'here' example makes the same glance here (example)", learned != null && v3.Here && v3.By == "example"
+                && v3.Percent == 100, show(v3));
+            var v3b = m.Judge(a3, 3 * 60 + 1, st);
+            var v3c = m.Judge(a3, 179, st);
+            Check("Memory: an example alone counts for 3 minutes since the last sure sign", !v3b.Here && v3b.By == "cap" && v3c.Here,
+                show(v3b) + "\r\n" + show(v3c));
+
+            m = new Memory(null);
+            m.LearnEmpty(a, "test");
+            var v4 = m.Judge(With(a, 0.9f), 60, st);
+            Check("Memory: a kept 'empty' example vetoes even a strong person score", !v4.Here && v4.By == "veto", show(v4));
+            var v5 = new Memory(null).Judge(a, 15 * 60 + 1, st);
+            Check("Memory: the body counts for 15 minutes since the last sure sign", !v5.Here && v5.By == "cap", show(v5));
+
+            m = new Memory(null);
+            m.LearnEmpty(b, "test");
+            string refused = m.LearnHere(b, "test");
+            Check("Memory: a 'here' lesson on what was taught as empty is refused", refused == null && m.HereCount == 0 && m.EmptyCount == 1,
+                "   here " + m.HereCount + ", empty " + m.EmptyCount);
+            m = new Memory(null);
+            string kept = m.LearnHere(b, "test");
+            m.LearnEmpty(b, "test");
+            Check("Memory: a long absence deletes the 'here' examples it matches", kept != null && m.HereCount == 0 && m.EmptyCount == 1,
+                "   here " + m.HereCount + ", empty " + m.EmptyCount);
+
+            m = new Memory(null);
+            for (int i = 0; i < 205; i++) m.LearnHere(MadeUp(0.2f, false, RandomPrint(i)), "n" + i);
+            var all = m.Snapshot();
+            Check("Memory: keeps the newest 200 per label", m.HereCount == 200 && all[0].How == "n5" && all[all.Length - 1].How == "n204",
+                "   here " + m.HereCount + ", oldest " + all[0].How);
+
+            string file = TempFile("roundtrip");
+            m = new Memory(file);
+            m.LearnHere(a3, "quick return 4 s");
+            m.LearnEmpty(b, "long away 6 min");
+            m.WaitSaved();
+            var back = new Memory(file);
+            var e = back.Snapshot();
+            bool same = back.HereCount == 1 && back.EmptyCount == 1 && e.Length == 2 && e[0].Here && e[0].How == "quick return 4 s"
+                && Math.Abs(e[0].Person - 0.3f) < 1e-3 && e[0].Points.Length == 51 && Math.Abs(e[0].Points[3] - a3.Points[3]) < 1e-3
+                && e[0].Print.Length == 96 && Math.Abs(e[0].Print[7] - a3.Print[7]) < 1e-3 && !e[1].Here && e[1].Points == null
+                && Math.Abs((e[0].At - DateTime.Now).TotalMinutes) < 1;
+            Check("Memory: saved and loaded again, the same examples", same, "   " + back.HereCount + " here, " + back.EmptyCount + " empty");
+
+            string broken = TempFile("broken");
+            File.WriteAllText(broken, "{\"examples\":[{\"here\":true,");
+            Memory loaded = null; string err = null;
+            try { loaded = new Memory(broken); } catch (Exception x) { err = x.Message; }
+            bool rewritten = false;
+            if (loaded != null)
+            {
+                loaded.LearnHere(a3, "test");
+                loaded.WaitSaved();
+                rewritten = new Memory(broken).HereCount == 1;
+            }
+            Check("Memory: a broken examples file starts empty and is rewritten on the next lesson",
+                err == null && loaded != null && rewritten, "   " + (err ?? "rewritten " + rewritten));
+
+            string forget = TempFile("forget");
+            string folder = Path.GetDirectoryName(forget);
+            File.WriteAllText(Path.Combine(folder, "glances-2026-12-10.csv"), "time,code\r\n");
+            File.WriteAllText(Path.Combine(folder, "keep.txt"), "not ours");
+            m = new Memory(forget);
+            m.LearnHere(a3, "test");
+            m.Forget();
+            Check("Memory: Forget deletes the examples and the glance logs, nothing else", m.HereCount == 0 && !File.Exists(forget)
+                && Directory.GetFiles(folder, "glances-*.csv").Length == 0 && File.Exists(Path.Combine(folder, "keep.txt")), "");
+        }
+
         static void BodyChecks()
         {
             // The pure parts first: they need no models.
@@ -119,6 +236,11 @@ namespace ThermalGuard
                 BodySeen none = null; string err = null;
                 try { none = Body.RunIn(empty, Solid(64, 48, 1, 2, 3), 64, 48); } catch (Exception e) { err = e.Message; }
                 Check("Body: no models = no body data, never an error", none == null && err == null, "   " + (err ?? "null"));
+                File.WriteAllText(Path.Combine(empty, "person.onnx"), "not a model");
+                File.WriteAllText(Path.Combine(empty, "body.onnx"), "not a model either");
+                BodySeen corrupt = null; err = null;
+                try { corrupt = Body.RunIn(empty, Solid(64, 48, 1, 2, 3), 64, 48); } catch (Exception e) { err = e.Message; }
+                Check("Body: a corrupt model = no body data, never an error", corrupt == null && err == null, "   " + (err ?? "null"));
             }
 
             string sample = Path.Combine(Body.Folder, "sample_person.jpg");

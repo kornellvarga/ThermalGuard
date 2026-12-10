@@ -44,6 +44,28 @@ namespace ThermalGuard
         public double AwayWatchMinutes = 30;      // once away, the camera watches for your return this long
         public VideoAway AwayVideo = VideoAway.Pause;
 
+        // The away check's judges and lessons.
+        public bool AwayTeach;                     // ask on the bead before switching the screen off; answers teach it
+        public double AwayBodyBar = 0.6;           // a person score at or above this keeps you here without a face
+        public double AwayBodyMaxMinutes = 15;     // ... but only this long after your last input or face
+        public double AwayExampleMaxMinutes = 3;   // a kept "here" example alone keeps you here this long
+        public double QuickReturnSeconds = 10;     // back this soon after a switch-off = it was wrong: kept as "here"
+        public double LongAwayMinutes = 5;         // away this long = it was right: kept as "empty"
+        public double AwayTeachAskSeconds = 20;    // how long the bead question waits before acting as before
+        public string BeadHost = "http://127.0.0.1:8291";
+        public string BeadKeyFile = "";
+
+        /// <summary>teach\ beside bin\ (the repository folder): kept examples and glance logs. THERMALGUARD_TEACH overrides it.</summary>
+        public static string TeachFolder
+        {
+            get
+            {
+                string env = Environment.GetEnvironmentVariable("THERMALGUARD_TEACH");
+                if (!string.IsNullOrEmpty(env)) return env;
+                return Path.GetFullPath(Path.Combine(Path.GetDirectoryName(System.Windows.Forms.Application.ExecutablePath), "..", "teach"));
+            }
+        }
+
         // Glass lock: away this long, and coming back shows the glass with your PIN pad (needs a PIN set).
         public bool LockOn = true;
         public double LockAfterSeconds = 20;
@@ -131,6 +153,15 @@ namespace ThermalGuard
             Num(v, "AwayLookSeconds", ref AwayLookSeconds, 5, 600);
             Num(v, "AwayMisses", ref AwayMisses, 1, 10);
             Num(v, "AwayWatchMinutes", ref AwayWatchMinutes, 0, 1440);
+            if (v.TryGetValue("AwayTeach", out t)) AwayTeach = t.Trim().ToLowerInvariant() == "true";
+            Num(v, "AwayBodyBar", ref AwayBodyBar, 0.05, 1.01);
+            Num(v, "AwayBodyMaxMinutes", ref AwayBodyMaxMinutes, 0, 1440);
+            Num(v, "AwayExampleMaxMinutes", ref AwayExampleMaxMinutes, 0, 1440);
+            Num(v, "QuickReturnSeconds", ref QuickReturnSeconds, 0, 120);
+            Num(v, "LongAwayMinutes", ref LongAwayMinutes, 1, 1440);
+            Num(v, "AwayTeachAskSeconds", ref AwayTeachAskSeconds, 5, 120);
+            if (v.TryGetValue("BeadHost", out t) && t.Trim().StartsWith("http://127.0.0.1:")) BeadHost = t.Trim().TrimEnd('/');
+            if (v.TryGetValue("BeadKeyFile", out t) && t.Trim().Length > 0) BeadKeyFile = t.Trim();
             Num(v, "DoorPort", ref DoorPort, 0, 65535);
             if (v.TryGetValue("GlassLock", out t)) LockOn = t.Trim().ToLowerInvariant() != "false";
             Num(v, "GlassLockAfterSeconds", ref LockAfterSeconds, 0, 86400);
@@ -214,6 +245,22 @@ namespace ThermalGuard
             b.AppendLine("# A video playing when you leave: Pause (and play again when you are back), Muted (keeps playing, no");
             b.AppendLine("# sound), Sound (keeps playing with sound, screen still black), StayOn (nothing turns off while it plays).");
             b.AppendLine("AwayVideo=" + AwayVideo);
+            b.AppendLine("# Without a face, the glance also asks two small models (in the models folder) whether a person is in the chair, and");
+            b.AppendLine("# compares the shapes on the desk with kept examples (teach folder, numbers only, never a picture). A person");
+            b.AppendLine("# score at or above AwayBodyBar keeps you here for up to AwayBodyMaxMinutes after your last input or face;");
+            b.AppendLine("# a kept \"here\" example for up to AwayExampleMaxMinutes; a kept \"empty\" one always means away.");
+            b.AppendLine("# Lessons: back within QuickReturnSeconds of a switch-off = it was wrong, kept as \"here\"; away for");
+            b.AppendLine("# LongAwayMinutes = it was right, kept as \"empty\". AwayTeach=true: the bead asks before the screen goes");
+            b.AppendLine("# off (waits AwayTeachAskSeconds) and your answer is a lesson. Right-click, Away check, Forget lessons.");
+            b.AppendLine("AwayTeach=" + (AwayTeach ? "true" : "false"));
+            b.AppendLine("AwayBodyBar=" + AwayBodyBar.ToString(ci));
+            b.AppendLine("AwayBodyMaxMinutes=" + AwayBodyMaxMinutes.ToString(ci));
+            b.AppendLine("AwayExampleMaxMinutes=" + AwayExampleMaxMinutes.ToString(ci));
+            b.AppendLine("QuickReturnSeconds=" + QuickReturnSeconds.ToString(ci));
+            b.AppendLine("LongAwayMinutes=" + LongAwayMinutes.ToString(ci));
+            b.AppendLine("AwayTeachAskSeconds=" + AwayTeachAskSeconds.ToString(ci));
+            b.AppendLine("BeadHost=" + BeadHost);
+            b.AppendLine("BeadKeyFile=" + BeadKeyFile);
             b.AppendLine();
             b.AppendLine("# Glass lock: away (screen black) for GlassLockAfterSeconds, and your return brings up a blurred glass over");
             b.AppendLine("# every screen with your PIN pad instead of your desktop. Sound stays off and a paused video stays paused");

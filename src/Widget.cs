@@ -235,7 +235,9 @@ namespace ThermalGuard
     /// <summary>The widget: a gauge (outer ring CPU, inner ring GPU, hottest in the middle) and the mode.</summary>
     sealed class Widget : LayeredForm
     {
-        const float W = 166, H = 60;
+        // Words = where the mode word and its dots start: clear of the Bead's ring, which can dock around the dial
+        // (the desk bead). The ring reaches 34 units from the dial's centre (31, 31.5).
+        const float W = 172, H = 60, Words = 66;
         static readonly RectangleF CloseBox = new RectangleF(W - 21, 5, 15, 15);
 
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -245,6 +247,7 @@ namespace ThermalGuard
         readonly Asus asus = new Asus();
         readonly Governor gov;
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 2000 };
+        int seenX = int.MinValue, seenY = int.MinValue;   // where the widget stood at the last step
         readonly System.Windows.Forms.Timer presenceTimer = new System.Windows.Forms.Timer { Interval = 250 };   // away check: quick to react
         DateTime lastPresenceTick = DateTime.Now;
         string shownLive;
@@ -533,6 +536,10 @@ namespace ThermalGuard
                 double dt = Math.Max(0.5, Math.Min(10, (now - lastTick).TotalSeconds));   // sleep must not count as time
                 lastTick = now;
                 if (s.ReloadIfChanged()) TopMost = s.TopMost;
+                // Moved by something else (the Bead's ring, docked on the dial, drags the gauge along): keep the new
+                // place once it has stood still for a step, as after its own drag.
+                if (Left == seenX && Top == seenY && (Left != s.X || Top != s.Y)) { s.X = Left; s.Y = Top; s.Save(); }
+                seenX = Left; seenY = Top;
                 bool battery = OnBattery();
 
                 // Fn+F5 or the Armoury Crate app: take its pick as the new max.
@@ -579,12 +586,12 @@ namespace ThermalGuard
             // Mode, and three dots: filled = current, ring = Auto may go there, faint = above the max.
             Color mc = gov.Error.Length > 0 ? Look.Dim : Look.Mode(gov.Current);
             using (var b = new SolidBrush(mc))
-                g.DrawString(Levels.Name(gov.Current), modeFont, b, 60, 12);
+                g.DrawString(Levels.Name(gov.Current), modeFont, b, Words, 12);
             Level top = gov.Top;
             for (int i = 0; i < 3; i++)
             {
                 var l = (Level)i;
-                var dot = new RectangleF(64 + i * 11 - 3.2f, 41 - 3.2f, 6.4f, 6.4f);
+                var dot = new RectangleF(Words + 4 + i * 11 - 3.2f, 41 - 3.2f, 6.4f, 6.4f);
                 if (l <= gov.Current)
                     using (var b = new SolidBrush(mc)) g.FillEllipse(b, dot);
                 else if (l <= top)
@@ -602,7 +609,7 @@ namespace ThermalGuard
                     using (var b = new SolidBrush(Color.FromArgb(34, 255, 255, 255))) g.FillEllipse(b, dot);
             }
             if (gov.Error.Length > 0)
-                using (var b = new SolidBrush(Look.Warn)) g.FillEllipse(b, 64 + 3 * 11 - 3.2f, 41 - 3.2f, 6.4f, 6.4f);
+                using (var b = new SolidBrush(Look.Warn)) g.FillEllipse(b, Words + 4 + 3 * 11 - 3.2f, 41 - 3.2f, 6.4f, 6.4f);
 
             if (hovered)
             {

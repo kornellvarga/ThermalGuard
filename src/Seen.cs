@@ -33,6 +33,28 @@ namespace ThermalGuard
 
         static string F(float v) { return v.ToString("0.###", Ci); }
 
+        const string PictureHead = "PICTURE ";
+
+        /// <summary>The glance's picture as one line of its output (a base64 JPEG); "" without one.</summary>
+        public static string PictureLine(byte[] jpeg)
+        {
+            return jpeg == null || jpeg.Length == 0 ? "" : PictureHead + Convert.ToBase64String(jpeg);
+        }
+
+        /// <summary>The picture in a glance's output (its last PICTURE line); null when there is none or it is not a JPEG.</summary>
+        public static byte[] PictureIn(string output)
+        {
+            if (string.IsNullOrEmpty(output)) return null;
+            string line = output.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith(PictureHead, StringComparison.Ordinal));
+            if (line == null) return null;
+            try
+            {
+                byte[] b = Convert.FromBase64String(line.Substring(PictureHead.Length));
+                return b.Length > 2 && b[0] == 0xFF && b[1] == 0xD8 ? b : null;
+            }
+            catch (FormatException) { return null; }
+        }
+
         /// <summary>The last SEEN line in a glance's output; null when there is none or it is broken.</summary>
         public static Seen Parse(string output)
         {

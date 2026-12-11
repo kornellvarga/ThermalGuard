@@ -49,6 +49,7 @@ namespace ThermalGuard
 
         // The away check's judges and lessons.
         public bool AwayTeach;                     // ask on the bead before switching the screen off; answers teach it
+        public bool AwayTeachPicture = true;       // teach mode also shows the bead the glance the question is about
         public double AwayBodyBar = 0.6;           // a person score at or above this keeps you here without a face
         public double AwayBodyMaxMinutes = 15;     // ... but only this long after your last input or face
         public double AwayExampleMaxMinutes = 3;   // a kept "here" example alone keeps you here this long
@@ -161,6 +162,7 @@ namespace ThermalGuard
             Num(v, "AwayMisses", ref AwayMisses, 1, 10);
             Num(v, "AwayWatchMinutes", ref AwayWatchMinutes, 0, 1440);
             if (v.TryGetValue("AwayTeach", out t)) AwayTeach = t.Trim().ToLowerInvariant() == "true";
+            if (v.TryGetValue("AwayTeachPicture", out t)) AwayTeachPicture = t.Trim().ToLowerInvariant() != "false";
             Num(v, "AwayBodyBar", ref AwayBodyBar, 0.05, 1.01);
             Num(v, "AwayBodyMaxMinutes", ref AwayBodyMaxMinutes, 0, 1440);
             Num(v, "AwayExampleMaxMinutes", ref AwayExampleMaxMinutes, 0, 1440);
@@ -269,6 +271,9 @@ namespace ThermalGuard
             b.AppendLine("# LongAwayMinutes = it was right, kept as \"empty\". AwayTeach=true: the bead asks before the screen goes");
             b.AppendLine("# off (waits AwayTeachAskSeconds) and your answer is a lesson. Right-click, Away check, Forget lessons.");
             b.AppendLine("AwayTeach=" + (AwayTeach ? "true" : "false"));
+            b.AppendLine("# AwayTeachPicture=true: the question also shows you the glance it is about (small, with the body points it");
+            b.AppendLine("# found), only on your Bead and only in memory: gone when the question ends, never saved. false = no picture.");
+            b.AppendLine("AwayTeachPicture=" + (AwayTeachPicture ? "true" : "false"));
             b.AppendLine("AwayBodyBar=" + AwayBodyBar.ToString(ci));
             b.AppendLine("AwayBodyMaxMinutes=" + AwayBodyMaxMinutes.ToString(ci));
             b.AppendLine("AwayExampleMaxMinutes=" + AwayExampleMaxMinutes.ToString(ci));

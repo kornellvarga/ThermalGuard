@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
@@ -35,9 +36,10 @@ namespace ThermalGuard
             {
                 Environment.Exit(Shades.Demo(args.Length == 2 && args[1] == "setup"));
             }
-            if (args.Length >= 1 && args.Length <= 2 && args[0] == "--look")   // one webcam glance; exit code + a SEEN line
+            if (args.Length >= 1 && args.Length <= 3 && args[0] == "--look")   // one webcam glance; exit code + a SEEN line
             {
-                Environment.Exit(LookOnce(args.Length == 2 && args[1] == "-v"));
+                // --picture (teach mode): without a face, also a PICTURE line for the widget that started it, in memory only
+                Environment.Exit(LookOnce(args.Contains("-v"), args.Contains("--picture")));
             }
             if (args.Length == 1 && args[0] == "--bead-ask")   // one test question on the bead for 3 s, then withdrawn
             {
@@ -92,10 +94,10 @@ namespace ThermalGuard
             return seen == "open" || seen == "answered" ? 0 : 1;
         }
 
-        static int LookOnce(bool verbose)
+        static int LookOnce(bool verbose, bool picture)
         {
             try { Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
-            return Glance.Run(verbose);
+            return Glance.Run(verbose, picture);
         }
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
@@ -517,8 +519,10 @@ namespace ThermalGuard
                 double dt = Math.Max(0, Math.Min(10, (now - lastPresenceTick).TotalSeconds));
                 lastPresenceTick = now;
                 Seen seen;
-                int? glance = room.Collect(out seen);
-                if (glance.HasValue) Note(presence.Answer(glance.Value, seen));
+                byte[] picture;
+                int? glance = room.Collect(out seen, out picture);
+                if (glance.HasValue) Note(presence.Answer(glance.Value, seen, picture));
+                picture = null;
                 int? watched = room.CollectWatch();
                 if (watched.HasValue) Note(presence.Watched(watched.Value));
                 if (room.CollectUnlock()) Note(presence.Unlocked("PIN"));

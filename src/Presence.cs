@@ -10,7 +10,7 @@ namespace ThermalGuard
         double IdleSeconds { get; }      // since the last key, mouse or touch input
         bool CameraInUse { get; }        // another app (a call) has the webcam
         bool Looking { get; }            // a glance is running
-        void StartLook();                // one glance in the background; the answer comes back through Presence.Answer
+        void StartLook(bool picture);    // one glance in the background (picture: also bring the judged frame); the answer comes back through Presence.Answer
         bool Watching { get; }           // the camera is watching for your return
         void StartWatch();               // until a face appears (answer through Presence.Watched) or time runs out
         void StopWatch();
@@ -171,7 +171,7 @@ namespace ThermalGuard
                 // Checked only when a glance is due: a call has the camera.
                 if (room.CameraInUse) { misses = 0; paused = "camera in use"; }
                 else if (s.AwayVideo == VideoAway.StayOn && room.VideoPlaying) { misses = 0; paused = "video playing"; }
-                else { paused = null; room.StartLook(); }
+                else { paused = null; room.StartLook(PictureWanted); }
             }
             return null;
         }
@@ -235,10 +235,19 @@ namespace ThermalGuard
         }
 
         /// <summary>A glance finished (Glance exit codes). Returns a line for the log when something changed.</summary>
-        public string Answer(int code) { return Answer(code, null); }
+        public string Answer(int code) { return Answer(code, null, null); }
 
         /// <summary>A glance finished, with what it saw (numbers only; null = only the code).</summary>
-        public string Answer(int code, Seen seen)
+        public string Answer(int code, Seen seen) { return Answer(code, seen, null); }
+
+        /// <summary>Teach mode shows him the glance a question is about: glances bring their picture only then.</summary>
+        bool PictureWanted { get { return s.AwayTeach && s.AwayTeachPicture && bead != null; } }
+
+        /// <summary>
+        /// A glance finished, with what it saw and, in teach mode, its picture. The picture only goes on to the bead
+        /// with a question about this glance; nothing here keeps it.
+        /// </summary>
+        public string Answer(int code, Seen seen, byte[] picture)
         {
             if (!s.PresenceOn || locked || Away || TrueAway || phoneFor > 0 || asking) return null;
             if (room.IdleSeconds < s.AwayIdleSeconds) { misses = 0; return null; }   // came back during the glance
@@ -272,7 +281,7 @@ namespace ThermalGuard
             {
                 bool nap;
                 try { nap = bead.NapOn; } catch { nap = true; }
-                if (!nap) return StartAsking(why, seen, lesson);
+                if (!nap) return StartAsking(why, seen, lesson, PictureWanted ? picture : null);
             }
             string left = Leave(why, true);
             awaySeen = lesson;
@@ -281,10 +290,10 @@ namespace ThermalGuard
 
         // --- teach mode -----------------------------------------------------------------------------------------
 
-        string StartAsking(string why, Seen seen, Seen lesson)
+        string StartAsking(string why, Seen seen, Seen lesson, byte[] picture)
         {
             asking = true; askSeen = seen; askLesson = lesson; askWhy = why; askFor = 0; touchedAt = -1;
-            try { bead.Reset(); bead.Ask(TeachQuestion, new[] { TeachNo, TeachYes }, 60); } catch { }
+            try { bead.Reset(); bead.Ask(TeachQuestion, new[] { TeachNo, TeachYes }, 60, picture); } catch { }
             string st = SafeState();
             if (st == "failed") return BeadDown();
             return null;   // nothing changed on screen yet; the answer (or the time) decides

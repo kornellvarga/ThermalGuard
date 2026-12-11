@@ -84,7 +84,8 @@ namespace ThermalGuard
             public double IdleSeconds { get { return Idle; } }
             public bool CameraInUse { get { return Call; } }
             public bool Looking { get { return Pending; } }
-            public void StartLook() { Pending = true; Looks++; }
+            public bool LookPicture;   // the last glance was asked to bring its picture
+            public void StartLook(bool picture) { Pending = true; Looks++; LookPicture = picture; }
             public bool Watching { get; set; }
             public void StartWatch() { Watching = true; }
             public void StopWatch() { Watching = false; }
@@ -114,6 +115,7 @@ namespace ThermalGuard
             public readonly FakeBead B = new FakeBead();
             public readonly List<string> Events = new List<string>();
             public double T;
+            public byte[] Picture;   // the picture each glance in Pass brings along (teach mode shows it on the bead)
 
             public Day(bool on = true, VideoAway video = VideoAway.Pause, bool pin = false, bool lockOn = true, double lockAfter = 20, bool teach = false)
             {
@@ -131,7 +133,7 @@ namespace ThermalGuard
                 for (double t = 0; t < seconds; t += 2)
                 {
                     R.Idle += 2; T += 2;
-                    if (R.Pending) { R.Pending = false; Note(seen == null ? P.Answer(sees) : P.Answer(sees, seen)); }   // a glance takes about 2 s
+                    if (R.Pending) { R.Pending = false; Note(seen == null ? P.Answer(sees) : P.Answer(sees, seen, Picture)); }   // a glance takes about 2 s
                     Note(P.Step(2));
                 }
                 return this;
@@ -188,6 +190,7 @@ namespace ThermalGuard
 
         static readonly StringBuilder report = new StringBuilder();
         static int failed;
+        static string reportPath;   // the sample's teach picture goes beside the report (a stock photo, never the camera)
 
         static void Check(string name, bool ok, Run r)
         {
@@ -199,6 +202,7 @@ namespace ThermalGuard
         public static int Main(string path)
         {
             Log.Enabled = false;
+            reportPath = path;
 
             // 1. Heavy load, GPU just under its limit: the Turbo budget runs out after 20 min, then Performance for as
             //    long as it stays busy; Turbo again only once the load is gone.
@@ -647,6 +651,7 @@ namespace ThermalGuard
 
             BodyChecks();
             SeenChecks();
+            PictureChecks();
             MemoryChecks();
             LessonChecks();
             TeachChecks();

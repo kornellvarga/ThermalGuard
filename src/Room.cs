@@ -69,10 +69,10 @@ namespace ThermalGuard
         /// Runs ThermalGuard.exe --look at low priority. The camera and its memory live only in that process; what it
         /// saw comes back as numbers only, one SEEN line on its stdout.
         /// </summary>
-        public void StartLook()
+        public void StartLook(bool picture)
         {
             if (look != null) return;
-            var psi = new ProcessStartInfo(Application.ExecutablePath, "--look")
+            var psi = new ProcessStartInfo(Application.ExecutablePath, picture ? "--look --picture" : "--look")
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
             var said = new StringBuilder();
             var p = new Process { StartInfo = psi };
@@ -87,10 +87,13 @@ namespace ThermalGuard
 
         StringBuilder lookSaid;
 
-        /// <summary>The finished glance's answer (Glance codes) and what it saw, or null while none has finished.</summary>
-        public int? Collect(out Seen seen)
+        /// <summary>
+        /// The finished glance's answer (Glance codes), what it saw and its picture (only when asked for, without a face;
+        /// in memory only, the caller passes it on or drops it), or null while none has finished.
+        /// </summary>
+        public int? Collect(out Seen seen, out byte[] picture)
         {
-            seen = null;
+            seen = null; picture = null;
             if (look == null) return null;
             int code;
             try
@@ -105,8 +108,11 @@ namespace ThermalGuard
                 {
                     look.WaitForExit();   // after HasExited: lets the last stdout lines arrive
                     code = look.ExitCode;
-                    lock (lookSaid) seen = Seen.Parse(lookSaid.ToString());
+                    string said;
+                    lock (lookSaid) { said = lookSaid.ToString(); lookSaid.Clear(); }
+                    seen = Seen.Parse(said);
                     if (seen != null && seen.Code != code) seen = null;
+                    if (seen != null && code == Glance.NoFace) picture = Seen.PictureIn(said);
                 }
             }
             catch { code = Glance.Failed; }

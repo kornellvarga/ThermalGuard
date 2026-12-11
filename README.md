@@ -122,11 +122,17 @@ zones go dark while everything keeps running. The cover never takes the keyboard
   - No answer in 20 s (`AwayTeachAskSeconds`): off as before (and a quick return still teaches).
   - Never during your nap (a question would ring its alarm), and when the Bead does not answer (wrong key, host
     off) it switches off as before and says so once in the log.
+  - **The question shows what it saw** (`AwayTeachPicture`, on by default): the glance it is about, 320 x 240, with
+    the person box, the body points the judge found and its person score, so you can tell why it thought nobody
+    was there. It goes from the glance's process to the widget through a pipe and on to the Bead host on
+    127.0.0.1, which keeps it in memory for that question only; nothing writes it to a file. A host that takes no
+    pictures still gets the question.
 - **What it keeps**: numbers only, in `teach\` beside `bin\` (git-ignored, never sent): `away-examples.json` (at most
   200 "here" and 200 "empty" examples: the 17 body points, the fingerprint, the person score, the light, when and
   which lesson) and `glances-<day>.csv` (per glance: frames looked at, faces, light, person score, distances, which
   judge decided). No picture, ever. Right-click > **Forget what it learned** deletes both.
-- **The picture never leaves memory**: no file, no window, no network. Glances and the watch run in their
+- **The picture never leaves memory**: no file, no window, no network; the one exception is the small picture a
+  teach question shows on your own Bead (above), and that too stays in memory. Glances and the watch run in their
   own short-lived, low-priority processes that open the camera read-only (they never take the camera from
   a call). Only the laptop's own front camera is used, never a virtual camera (for example a phone's camera
   that Phone Link adds; it is listed first and opening it would switch on the phone's camera).
@@ -246,6 +252,8 @@ Stop the running widget first (the exe is locked while it runs).
 - `bin\ThermalGuard.exe --look` takes one glance; exit code 1 face, 0 no face, 2 too dark, 3 camera busy or
   missing, 4 error, and one `SEEN` line of numbers on stdout (frames, faces, light, person score, 17 points,
   fingerprint). `--look -v` also prints times and runs the judges on a face too, to measure them while you sit there.
+  `--look --picture` (what teach mode runs) adds a `PICTURE` line before it when there was no face: the judged
+  frame as a base64 JPEG, for the widget only.
   `--bead-ask` sends one test question to the Bead for 3 s (not during a nap). `build.ps1 -Out bin-dev` builds a test
   copy while the widget runs from `bin\`. `--watch <minutes> <pid>` watches until a face (exit 1), the time is up or process `pid`
   is gone (exit 0).

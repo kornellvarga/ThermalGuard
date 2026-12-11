@@ -24,10 +24,11 @@ namespace ThermalGuard
     {
         public const int Face = 1, NoFace = 0, Dark = 2, Busy = 3, Failed = 4;
 
-        public static int Run(bool verbose)
+        /// <param name="picture">teach mode: a glance without a face also prints its picture (one PICTURE line, base64 JPEG)</param>
+        public static int Run(bool verbose, bool picture = false)
         {
             var sw = Stopwatch.StartNew();
-            var o = new Outcome { Verbose = verbose };
+            var o = new Outcome { Verbose = verbose, WantPicture = picture };
             try { LookOnce(o).GetAwaiter().GetResult(); }
             catch (Exception e) { o.Code = Failed; o.Note = e.GetType().Name + ": " + e.Message; }
             int result = o.Code;
@@ -37,11 +38,19 @@ namespace ThermalGuard
                 Console.WriteLine("result={0} ({1}) ms={2} cpu_ms={3:0} peak_mb={4:0.0} body_ms={5} print_ms={6}", result, note,
                     sw.ElapsedMilliseconds, Process.GetCurrentProcess().TotalProcessorTime.TotalMilliseconds,
                     Process.GetCurrentProcess().PeakWorkingSet64 / 1048576.0, o.BodyMs, o.PrintMs);
+            // The picture goes only to the widget that started this glance, through this pipe; nothing writes it to disk.
+            if (o.Picture != null && result == NoFace) try { Console.WriteLine(Seen.PictureLine(o.Picture)); } catch { }
+            o.Picture = null;
             try { Console.WriteLine(o.Seen.ToLine()); Console.Out.Flush(); } catch { }
             return result;
         }
 
-        sealed class Outcome { public int Code = Failed; public string Note = ""; public readonly Seen Seen = new Seen(); public long BodyMs = -1, PrintMs = -1; public bool Verbose; }
+        sealed class Outcome
+        {
+            public int Code = Failed; public string Note = ""; public readonly Seen Seen = new Seen(); public long BodyMs = -1, PrintMs = -1;
+            public bool Verbose, WantPicture;
+            public byte[] Picture;   // teach mode: the judged frame as a small JPEG, with what the body judge saw
+        }
 
         /// <summary>A frame as the glance keeps it: grey for faces and the fingerprint, BGRA for the body judge.</summary>
         sealed class Frame : IDisposable
@@ -133,7 +142,8 @@ namespace ThermalGuard
                     o.Seen.Faces = faces;
                     o.Seen.Light = (float)light;
                     // -v: measure the judges live too. A judge that fails leaves a plain "no face" glance, never a failed one.
-                    if (o.Code == NoFace || (o.Verbose && o.Code == Face)) try { Judge(last, o); } catch { o.Seen.Print = null; o.Seen.Points = null; o.Seen.Person = -1; }
+                    if (o.Code == NoFace || (o.Verbose && o.Code == Face))
+                        try { Judge(last, o); } catch { o.Seen.Print = null; o.Seen.Points = null; o.Seen.Person = -1; o.Picture = null; }
                 }
                 finally { if (last != null) last.Dispose(); }
             }
@@ -148,8 +158,11 @@ namespace ThermalGuard
             o.PrintMs = t.ElapsedMilliseconds;
             if (f.Color == null) return;
             t.Restart();
-            var body = Body.Run(Bytes(f.Color, 4), f.Color.PixelWidth, f.Color.PixelHeight);
+            byte[] color = Bytes(f.Color, 4);
+            int cw = f.Color.PixelWidth, ch = f.Color.PixelHeight;
+            var body = Body.Run(color, cw, ch);
             o.BodyMs = t.ElapsedMilliseconds;
+            if (o.WantPicture && o.Code == NoFace) o.Picture = Snapshot.Jpeg(color, cw, ch, body);
             if (body == null) return;
             o.Seen.Person = body.Person;
             o.Seen.Points = body.Points;

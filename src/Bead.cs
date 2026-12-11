@@ -18,7 +18,7 @@ namespace ThermalGuard
         string State { get; }    // null, "asking" (being sent), "open", "answered", "gone" (expired or withdrawn), "failed"
         string Choice { get; }   // the answer, once State is "answered"
         bool NapOn { get; }      // his nap alarm is set or ringing: never ask then (the host rings the alarm on every question)
-        void Ask(string text, string[] choices, int ttl);
+        void Ask(string text, string[] choices, int ttl, byte[] picture = null);   // picture: the JPEG the question is about, or null
         void Withdraw();
         void Reset();
     }
@@ -78,7 +78,7 @@ namespace ThermalGuard
             }
         }
 
-        public void Ask(string text, string[] choices, int ttl)
+        public void Ask(string text, string[] choices, int ttl, byte[] picture = null)
         {
             int g = Interlocked.Increment(ref generation);
             state = "asking"; choice = null; id = null;
@@ -93,6 +93,13 @@ namespace ThermalGuard
                     if (qid == null) throw new IOException("no id");
                     if (g != generation) { Call("POST", "/api/bead/withdraw", new Dictionary<string, object> { { "id", qid } }); return; }
                     id = qid; state = "open";
+                    if (picture != null)
+                    {
+                        // The glance it asks about, as JPEG bytes on their own call: the question stays small and the host
+                        // keeps the picture apart from its saved questions. A host without pictures (404) still asks.
+                        try { Call("POST", "/api/bead/picture?id=" + Uri.EscapeDataString(qid), null, picture); } catch { }
+                        picture = null;
+                    }
                     while (g == generation)
                     {
                         var a = Call("GET", "/api/bead/answer?id=" + Uri.EscapeDataString(qid) + "&wait=2", null);
@@ -118,12 +125,12 @@ namespace ThermalGuard
 
         public void Reset() { Interlocked.Increment(ref generation); state = null; choice = null; id = null; }
 
-        Dictionary<string, object> Call(string method, string path, Dictionary<string, object> body)
+        Dictionary<string, object> Call(string method, string path, Dictionary<string, object> body, byte[] jpeg = null)
         {
             DateTime stamp = File.GetLastWriteTimeUtc(keyFile);
             lock (refusedGate)
                 if (DateTime.UtcNow < refusedUntil && stamp == refusedStamp) throw new IOException("key refused; waiting for a new key");
-            try { return Send(method, path, body); }
+            try { return Send(method, path, body, jpeg); }
             catch (WebException e)
             {
                 var r = e.Response as HttpWebResponse;
@@ -134,7 +141,7 @@ namespace ThermalGuard
             }
         }
 
-        Dictionary<string, object> Send(string method, string path, Dictionary<string, object> body)
+        Dictionary<string, object> Send(string method, string path, Dictionary<string, object> body, byte[] jpeg)
         {
             string key = File.ReadAllText(keyFile).Trim();
             var req = (HttpWebRequest)WebRequest.Create(host + path);
@@ -146,7 +153,13 @@ namespace ThermalGuard
             req.ReadWriteTimeout = 5000;
             req.Headers[HttpRequestHeader.Cookie] = "pr_key=" + key;
             var json = new JavaScriptSerializer();
-            if (body != null)
+            if (jpeg != null)
+            {
+                req.ContentType = "image/jpeg";
+                req.ContentLength = jpeg.Length;
+                using (var s = req.GetRequestStream()) s.Write(jpeg, 0, jpeg.Length);
+            }
+            else if (body != null)
             {
                 byte[] b = Encoding.UTF8.GetBytes(json.Serialize(body));
                 req.ContentType = "application/json";

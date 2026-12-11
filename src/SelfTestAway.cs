@@ -294,6 +294,41 @@ namespace ThermalGuard
                 "   " + string.Join("\r\n   ", lines.Take(3)));
         }
 
+        static void PictureChecks()
+        {
+            var frame = Solid(640, 480, 90, 90, 90);
+            var nobody = new BodySeen { Person = 0.02f, Points = new float[51] };
+            var someone = new BodySeen { Person = 0.81f, Box = new[] { 0.3f, 0.2f, 0.7f, 0.95f }, Points = new float[51] };
+            for (int k = 0; k < 17; k++) { someone.Points[k * 3] = 0.5f; someone.Points[k * 3 + 1] = 0.5f; someone.Points[k * 3 + 2] = 0.9f; }
+            byte[] plain = Snapshot.Jpeg(frame, 640, 480, nobody);
+            byte[] marked = Snapshot.Jpeg(frame, 640, 480, someone);
+            int pw = 0, ph = 0;
+            Color centrePlain = Color.Empty, centreMarked = Color.Empty;
+            try
+            {
+                using (var a = new Bitmap(new MemoryStream(plain))) { pw = a.Width; ph = a.Height; centrePlain = a.GetPixel(160, 120); }
+                using (var m = new Bitmap(new MemoryStream(marked))) centreMarked = m.GetPixel(160, 120);
+            }
+            catch { }
+            Check("Picture: the judged frame becomes a small JPEG in memory, 320 x 240 and under 40 KB",
+                plain != null && plain.Length > 2 && plain[0] == 0xFF && plain[1] == 0xD8 && pw == 320 && ph == 240 && plain.Length < 40000,
+                "   " + (plain == null ? "none" : plain.Length + " bytes, " + pw + " x " + ph));
+            Check("Picture: the body points it judged are drawn on it", marked != null && Math.Abs(centreMarked.G - centrePlain.G) > 60,
+                "   centre without points " + centrePlain + ", with points " + centreMarked);
+            byte[] none = null;
+            string err = null;
+            try { none = Snapshot.Jpeg(new byte[10], 640, 480, someone); } catch (Exception x) { err = x.GetType().Name; }
+            Check("Picture: a frame buffer shorter than its size = no picture, never an error", none == null && err == null, "   " + (err ?? "none"));
+
+            string said = "noise line\r\n" + Seen.PictureLine(plain) + "\r\n" + new Seen { Code = Glance.NoFace, Looked = 4, Light = 80 }.ToLine() + "\r\n";
+            byte[] back = Seen.PictureIn(said);
+            Seen parsed = Seen.Parse(said);
+            Check("Picture: one PICTURE line on the glance's output, read back whole; the SEEN line still reads",
+                back != null && plain != null && back.SequenceEqual(plain) && parsed != null && parsed.Code == Glance.NoFace
+                && Seen.PictureIn("SEEN 1 0 4 0 80") == null && Seen.PictureIn("PICTURE not-base64!") == null,
+                "   " + (back == null ? "nothing read" : back.Length + " bytes"));
+        }
+
         /// <summary>A pretend bead: a test answers for him by setting State and Choice.</summary>
         sealed class FakeBead : IBead
         {
@@ -303,7 +338,11 @@ namespace ThermalGuard
             public bool Down;
             public int Asked, Withdrawn;
             public string Text;
-            public void Ask(string text, string[] choices, int ttl) { Asked++; Text = text; Choice = null; State = Down ? "failed" : "open"; }
+            public byte[] Picture;
+            public void Ask(string text, string[] choices, int ttl, byte[] picture = null)
+            {
+                Asked++; Text = text; Picture = picture; Choice = null; State = Down ? "failed" : "open";
+            }
             public void Withdraw() { Withdrawn++; State = "gone"; }
             public void Reset() { State = null; Choice = null; }
             public void Says(string choice) { State = "answered"; Choice = choice; }
@@ -315,6 +354,24 @@ namespace ThermalGuard
             Func<Day, Day> ask = d => { for (int i = 0; i < 1800 && d.B.Asked == 0 && !d.P.Away; i++) d.Pass(2, Glance.NoFace, b); return d; };
             Func<Day, string> story = d => d.Story() + "\r\n   bead: asked " + d.B.Asked + ", withdrawn " + d.B.Withdrawn + ", state " + (d.B.State ?? "-")
                 + "; kept " + d.M.HereCount + " here / " + d.M.EmptyCount + " empty";
+
+            var pic = new byte[] { 0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9 };
+            var qp = new Day(teach: true);
+            qp.Picture = pic;
+            ask(qp);
+            Check("Teach: in teach mode each glance brings its picture; the question carries it to the bead",
+                qp.R.LookPicture && qp.B.Asked == 1 && qp.B.Picture == pic, story(qp));
+            var qn = new Day();
+            qn.Picture = pic;
+            qn.PassUntilAway(Glance.NoFace, b);
+            Check("Teach: without teach mode no glance brings a picture and nothing is asked",
+                !qn.R.LookPicture && qn.B.Asked == 0 && qn.B.Picture == null && qn.P.Away, story(qn));
+            var qo = new Day(teach: true);
+            qo.S.AwayTeachPicture = false;
+            ask(qo);
+            Check("Teach: AwayTeachPicture=false = the question comes without a picture", !qo.R.LookPicture && qo.B.Asked == 1
+                && qo.B.Picture == null, story(qo));
+            Check("Settings: teach mode shows the picture unless switched off (AwayTeachPicture)", new Settings().AwayTeachPicture, "");
 
             var q = ask(new Day(teach: true));
             string live = q.P.Live();
@@ -410,7 +467,8 @@ namespace ThermalGuard
         {
             readonly System.Net.Sockets.TcpListener listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
             public readonly List<string> Seen = new List<string>();   // "METHOD path | cookie | body"
-            public Func<string, string, string, string> Answer;     // (method, path, cookie) -> "401" or a JSON body
+            public readonly List<Tuple<string, string, byte[]>> Raw = new List<Tuple<string, string, byte[]>>();   // ("METHOD path", type, body)
+            public Func<string, string, string, string> Answer;     // (method, path, cookie) -> "401", "404" or a JSON body
             public int Port { get { return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port; } }
 
             public FakeHost()
@@ -434,21 +492,26 @@ namespace ThermalGuard
                             while (!head.ToString().EndsWith("\r\n\r\n")) { int x = n.ReadByte(); if (x < 0) break; head.Append((char)x); }
                             string[] lines = head.ToString().Split(new[] { "\r\n" }, StringSplitOptions.None);
                             string[] first = lines[0].Split(' ');
-                            string cookie = "", expect = "";
+                            string cookie = "", expect = "", type = "";
                             int length = 0;
                             foreach (string l in lines)
                             {
                                 if (l.StartsWith("Cookie:", StringComparison.OrdinalIgnoreCase)) cookie = l.Substring(7).Trim();
                                 if (l.StartsWith("Expect:", StringComparison.OrdinalIgnoreCase)) expect = l.Substring(7).Trim();
                                 if (l.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase)) length = int.Parse(l.Substring(15).Trim());
+                                if (l.StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) type = l.Substring(13).Trim();
                             }
                             var body = new byte[length];
                             for (int got = 0; got < length; ) { int k = n.Read(body, got, length - got); if (k <= 0) break; got += k; }
                             string text = Encoding.UTF8.GetString(body);
-                            lock (Seen) Seen.Add(first[0] + " " + first[1] + " | " + cookie + " | " + text);
+                            lock (Seen)
+                            {
+                                Seen.Add(first[0] + " " + first[1] + " | " + cookie + " | " + (type == "image/jpeg" ? body.Length + " bytes of JPEG" : text));
+                                Raw.Add(Tuple.Create(first[0] + " " + first[1], type, body));
+                            }
                             string a = expect.Length > 0 ? "400" : Answer(first[0], first[1], cookie);
-                            string status = a == "401" ? "401 Unauthorized" : a == "400" ? "400 Bad Request" : "200 OK";
-                            string payload = a == "401" || a == "400" ? "{\"error\":\"no\"}" : a;
+                            string status = a == "401" ? "401 Unauthorized" : a == "400" ? "400 Bad Request" : a == "404" ? "404 Not Found" : "200 OK";
+                            string payload = a == "401" || a == "400" || a == "404" ? "{\"error\":\"no\"}" : a;
                             byte[] o = Encoding.UTF8.GetBytes("HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
                                 + Encoding.UTF8.GetByteCount(payload) + "\r\nConnection: close\r\n\r\n" + payload);
                             n.Write(o, 0, o.Length);
@@ -476,6 +539,41 @@ namespace ThermalGuard
             var withKey = new Settings { BeadKeyFile = keyFile };
             Check("Bead: no key file set (the default) = no bead, teach mode switches off as before", noKey.BeadKeyFile == ""
                 && BeadHttp.For(noKey) == null && BeadHttp.For(withKey) != null, "   default '" + noKey.BeadKeyFile + "'");
+            using (var host = new FakeHost())
+            {
+                host.Answer = (m, path, cookie) =>
+                {
+                    if (m == "POST" && path == "/api/bead/ask") return "{\"id\":\"q-7\"}";
+                    if (m == "GET" && path.StartsWith("/api/bead/answer?id=q-7")) return "{\"id\":\"q-7\",\"state\":\"open\",\"choice\":null}";
+                    return "{\"ok\":true}";
+                };
+                var pic = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 7, 7, 7, 0xFF, 0xD9 };
+                var bead = new BeadHttp("http://127.0.0.1:" + host.Port, keyFile);
+                bead.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60, pic);
+                bool sent = WaitFor(() => { lock (host.Seen) return host.Raw.Any(r => r.Item1 == "POST /api/bead/picture?id=q-7"); }, 5000);
+                Tuple<string, string, byte[]> got;
+                string askBody;
+                lock (host.Seen) { got = host.Raw.FirstOrDefault(r => r.Item1.StartsWith("POST /api/bead/picture")); askBody = host.Seen.Count > 0 ? host.Seen[0] : ""; }
+                Check("Bead: the question's picture follows it as JPEG bytes on /api/bead/picture?id=, never inside the question",
+                    sent && got != null && got.Item2 == "image/jpeg" && got.Item3.SequenceEqual(pic) && askBody.StartsWith("POST /api/bead/ask")
+                    && !askBody.Contains("picture") && bead.State == "open", "   " + string.Join("\r\n   ", host.Seen));
+                bead.Withdraw();
+            }
+            using (var host = new FakeHost())
+            {
+                host.Answer = (m, path, cookie) =>
+                {
+                    if (m == "POST" && path == "/api/bead/ask") return "{\"id\":\"q-8\"}";
+                    if (m == "GET" && path.StartsWith("/api/bead/answer?id=q-8")) return "{\"id\":\"q-8\",\"state\":\"answered\",\"choice\":\"No, I'm here\"}";
+                    if (path.StartsWith("/api/bead/picture")) return "404";
+                    return "{\"ok\":true}";
+                };
+                var bead = new BeadHttp("http://127.0.0.1:" + host.Port, keyFile);
+                bead.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60, new byte[] { 0xFF, 0xD8, 1, 0xFF, 0xD9 });
+                bool answered = WaitFor(() => bead.State == "answered", 8000);
+                Check("Bead: a host that takes no pictures (404) still gets the question and its answer", answered && bead.Choice == "No, I'm here",
+                    "   state " + bead.State + "\r\n   " + string.Join("\r\n   ", host.Seen));
+            }
             using (var host = new FakeHost())
             {
                 int polls = 0;
@@ -590,6 +688,24 @@ namespace ThermalGuard
                 Check("Body: the sample skier is a person with her body points (nose above hip)", ok, b == null ? "   null" :
                     "   person " + b.Person.ToString("0.00") + ", " + visible + " points seen, nose y " + b.Points[1].ToString("0.00")
                     + ", left hip y " + b.Points[34].ToString("0.00") + ", " + ms + " ms with loading");
+                // What a teach question shows, made from the sample: the judge's points must sit on her, not beside her.
+                byte[] jpeg = b == null ? null : Snapshot.Jpeg(px, w, h, b);
+                Color nose = Color.Empty;
+                int nx = 0, ny = 0;
+                try
+                {
+                    using (var m = new Bitmap(new MemoryStream(jpeg)))
+                    {
+                        nx = (int)(b.Points[0] * m.Width); ny = (int)(b.Points[1] * m.Height);
+                        nose = m.GetPixel(nx, ny);
+                    }
+                    string beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(reportPath)), "sample-picture.jpg");
+                    File.WriteAllBytes(beside, jpeg);
+                }
+                catch { }
+                Check("Picture: on the sample skier the nose point is drawn where the judge found her nose (sample-picture.jpg)",
+                    jpeg != null && nose.G > 180 && nose.R < 140, "   " + (jpeg == null ? "none" : jpeg.Length + " bytes, nose at "
+                    + nx + "," + ny + " = " + nose));
             }
             {
                 var sw = Stopwatch.StartNew();

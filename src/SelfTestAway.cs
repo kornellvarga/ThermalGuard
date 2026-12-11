@@ -510,8 +510,9 @@ namespace ThermalGuard
                                 Raw.Add(Tuple.Create(first[0] + " " + first[1], type, body));
                             }
                             string a = expect.Length > 0 ? "400" : Answer(first[0], first[1], cookie);
-                            string status = a == "401" ? "401 Unauthorized" : a == "400" ? "400 Bad Request" : a == "404" ? "404 Not Found" : "200 OK";
-                            string payload = a == "401" || a == "400" || a == "404" ? "{\"error\":\"no\"}" : a;
+                            string status = a == "401" ? "401 Unauthorized" : a == "400" ? "400 Bad Request" : a == "404" ? "404 Not Found"
+                                : a == "429" ? "429 Too Many Requests" : "200 OK";
+                            string payload = a == "401" || a == "400" || a == "404" || a == "429" ? "{\"error\":\"no\"}" : a;
                             byte[] o = Encoding.UTF8.GetBytes("HTTP/1.1 " + status + "\r\nContent-Type: application/json\r\nContent-Length: "
                                 + Encoding.UTF8.GetByteCount(payload) + "\r\nConnection: close\r\n\r\n" + payload);
                             n.Write(o, 0, o.Length);
@@ -573,6 +574,24 @@ namespace ThermalGuard
                 bool answered = WaitFor(() => bead.State == "answered", 8000);
                 Check("Bead: a host that takes no pictures (404) still gets the question and its answer", answered && bead.Choice == "No, I'm here",
                     "   state " + bead.State + "\r\n   " + string.Join("\r\n   ", host.Seen));
+            }
+            using (var host = new FakeHost())
+            {
+                host.Answer = (m, path, cookie) =>
+                {
+                    if (m == "POST" && path == "/api/bead/ask") return "{\"id\":\"q-9\"}";
+                    if (m == "GET" && path.StartsWith("/api/bead/answer?id=q-9")) return "{\"id\":\"q-9\",\"state\":\"answered\",\"choice\":\"No, I'm here\"}";
+                    if (path.StartsWith("/api/bead/picture")) return "429";
+                    return "{\"ok\":true}";
+                };
+                var bead = new BeadHttp("http://127.0.0.1:" + host.Port, keyFile);
+                var pic = new byte[] { 0xFF, 0xD8, 1, 0xFF, 0xD9 };
+                bead.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60, pic);
+                bool first = WaitFor(() => bead.State == "answered" || bead.State == "failed", 8000) && bead.State == "answered";
+                bead.Ask(Presence.TeachQuestion, new[] { Presence.TeachNo, Presence.TeachYes }, 60, pic);
+                bool second = WaitFor(() => bead.State == "answered" || bead.State == "failed", 8000) && bead.State == "answered";
+                Check("Bead: a picture the host refuses (429) costs nothing: this question and the next are still asked and answered",
+                    first && second, "   first " + first + ", then state " + bead.State + "\r\n   " + string.Join("\r\n   ", host.Seen));
             }
             using (var host = new FakeHost())
             {

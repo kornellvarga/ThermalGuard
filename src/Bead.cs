@@ -95,10 +95,16 @@ namespace ThermalGuard
                     id = qid; state = "open";
                     if (picture != null)
                     {
-                        // The glance it asks about, as JPEG bytes on their own call: the question stays small and the host
-                        // keeps the picture apart from its saved questions. A host without pictures (404) still asks.
-                        try { Call("POST", "/api/bead/picture?id=" + Uri.EscapeDataString(qid), null, picture); } catch { }
+                        // The glance it asks about, as JPEG bytes on their own call beside the answer polls: the question
+                        // stays small and the host keeps the picture apart from its saved questions. It is an extra: a host
+                        // without pictures (404), a refusal or a slow upload never touches the question or the key's pause.
+                        byte[] jpeg = picture;
                         picture = null;
+                        Task.Run(() =>
+                        {
+                            try { if (g == generation) Send("POST", "/api/bead/picture?id=" + Uri.EscapeDataString(qid), null, jpeg); }
+                            catch { }
+                        });
                     }
                     while (g == generation)
                     {

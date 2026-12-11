@@ -277,6 +277,7 @@ namespace ThermalGuard
         string shownLive;
         readonly Room room;
         readonly Presence presence;
+        readonly BeadHttp heat;              // heat warnings on the Bead (its own question, apart from the away check's)
         readonly Memory memory;
         Door door;
         readonly DetailCard detail = new DetailCard();
@@ -335,6 +336,7 @@ namespace ThermalGuard
             memory = new Memory(live ? Path.Combine(Settings.TeachFolder, "away-examples.json") : null);
             presence = new Presence(s, room, memory, live ? BeadHttp.For(s) : null)
             { LogFolder = live ? Settings.TeachFolder : null };
+            heat = live ? BeadHttp.For(s) : null;
             if (live) Log.Prune();
 
             bool battery = OnBattery();
@@ -582,6 +584,8 @@ namespace ThermalGuard
                 }
 
                 gov.Tick(dt, battery);
+                for (string alert = gov.TakeAlert(); alert != null; alert = gov.TakeAlert())
+                    if (heat != null) heat.Ask(alert, new[] { "OK" }, 1800);
                 if (now >= reassertA) { reassertA = DateTime.MaxValue; gov.Reassert(); }
                 if (now >= reassertB) { reassertB = DateTime.MaxValue; gov.Reassert(); }
                 Log.Row(gov);
@@ -979,6 +983,8 @@ namespace ThermalGuard
         public static string NextLine(Governor g, Settings s)
         {
             if (g.Slow > 0) return g.SlowConfirmed ? "GPU slowed to " + GpuSlow.Name(g.Slow) + " until it cools" : "Slowing the GPU to " + GpuSlow.Name(g.Slow) + "…";
+            if (g.FanStill) return g.Current == Level.Silent ? "GPU fan still: holding Silent"
+                : "GPU fan still: no Turbo, Silent at GPU " + s.StillStepDownGpu.ToString("0") + "°";
             if (g.Current < g.Top && g.Top == Level.Turbo && g.Current == Level.Performance && g.TurboWaitMinutes > 0)
                 return "Turbo again in about " + Math.Max(1, Math.Ceiling(g.TurboWaitMinutes)) + " min";
             if (g.Current < g.Top) return "Steps up after " + (s.CalmSeconds / 60).ToString("0.#") + " cool min";

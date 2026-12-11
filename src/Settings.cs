@@ -36,6 +36,9 @@ namespace ThermalGuard
         // GPU fan: -1 automatic, 0 off, else held at this % (a failing fan, or one that is too loud).
         public int GpuFan = -1;
 
+        // GPU fan still (off, or not starting) while the GPU is at least StillGpu: no Turbo, and these GPU limits instead.
+        public double StillGpu = 60, StillStepDownGpu = 72, StillEmergencyGpu = 80, StillCalmGpu = 65;
+
         // Away detection: screen, sound and keyboard light off while nobody is at the laptop.
         public bool PresenceOn = true;
         public double AwayIdleSeconds = 10;       // no input this long before the first glance
@@ -142,6 +145,10 @@ namespace ThermalGuard
             Num(v, "CalmSeconds", ref CalmSeconds, 5, 3600);
             Num(v, "StepUpDelaySeconds", ref StepUpDelaySeconds, 0, 3600);
             if (v.TryGetValue("GpuSlowdown", out t)) GpuSlowdown = t.Trim().ToLowerInvariant() != "false";
+            Num(v, "StillGpu", ref StillGpu, 30, 110);
+            Num(v, "StillStepDownGpu", ref StillStepDownGpu, 40, 110);
+            Num(v, "StillEmergencyGpu", ref StillEmergencyGpu, 40, 110);
+            Num(v, "StillCalmGpu", ref StillCalmGpu, 30, 110);
             if (v.TryGetValue("GpuFan", out t))
             {
                 int fan;
@@ -230,6 +237,15 @@ namespace ThermalGuard
             b.AppendLine();
             b.AppendLine("# GPU fan: Auto, or held at this speed in % in every mode (0 = off). The limits above still switch modes.");
             b.AppendLine("GpuFan=" + (GpuFan < 0 ? "Auto" : GpuFan.ToString(ci)));
+            b.AppendLine();
+            b.AppendLine("# GPU fan still: it reads 0 rpm for 20 s (switched off above, or a fan that does not start) while the GPU");
+            b.AppendLine("# 30 s average is at least StillGpu. Then the heat that fan carries stays in the laptop: no Turbo, and");
+            b.AppendLine("# StillStepDownGpu, StillEmergencyGpu and StillCalmGpu replace the GPU limits above (the slowdown too).");
+            b.AppendLine("# A fan that should turn but does not, or a GPU at StillEmergencyGpu even in Silent, is said on the Bead.");
+            b.AppendLine("StillGpu=" + StillGpu.ToString(ci));
+            b.AppendLine("StillStepDownGpu=" + StillStepDownGpu.ToString(ci));
+            b.AppendLine("StillEmergencyGpu=" + StillEmergencyGpu.ToString(ci));
+            b.AppendLine("StillCalmGpu=" + StillCalmGpu.ToString(ci));
             b.AppendLine();
             b.AppendLine("# Away check: after AwayIdleSeconds without keyboard or mouse input, one webcam glance every AwayLookSeconds");
             b.AppendLine("# (the picture is never saved or sent). AwayMisses glances in a row without a face: sound muted, keyboard");

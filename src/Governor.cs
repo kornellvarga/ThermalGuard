@@ -37,6 +37,74 @@ namespace ThermalGuard
 
         public Governor(Settings settings, Asus asus, IGpuSlow slow = null) { s = settings; this.asus = asus; this.slow = slow; }
 
+        /// <summary>
+        /// The GPU fan reads 0 rpm while the GPU is warm: switched off on purpose, or a fan that does not start. The
+        /// heat it would carry stays in the laptop, which cut its own power three times this way (7 Dec, 11 Dec twice,
+        /// all at GPU 81-87 with this fan still). Then no Turbo, and the lower Still limits.
+        /// </summary>
+        public bool FanStill { get; private set; }
+        double stillFor, turningFor, coolFor, wontStartFor, hotStillFor;
+        bool toldWontStart, toldHot;
+        readonly System.Collections.Generic.Queue<string> alerts = new System.Collections.Generic.Queue<string>();
+
+        /// <summary>The next thing to say on the Bead, once, or null.</summary>
+        public string TakeAlert() { return alerts.Count > 0 ? alerts.Dequeue() : null; }
+
+        double StepDownGpu { get { return FanStill ? s.StillStepDownGpu : s.StepDownGpu; } }
+        double EmergencyGpu { get { return FanStill ? s.StillEmergencyGpu : s.EmergencyGpu; } }
+        double CalmGpu { get { return FanStill ? s.StillCalmGpu : s.CalmGpu; } }
+
+        /// <summary>Follows the GPU fan's rpm: still after 20 s at 0 with the GPU warm, turning again after 10 s.</summary>
+        void WatchFan(double dt)
+        {
+            bool still = FanGpu == 0 || (FanGpu < 0 && s.GpuFan == 0);   // no reading: trust the setting
+            if (still) { stillFor += dt; turningFor = 0; }
+            else if (FanGpu > 0) { turningFor += dt; stillFor = 0; }
+            bool warm = gpuAwake && gpu30 >= s.StillGpu;
+            coolFor = !gpuAwake || gpu30 <= s.StillGpu - 5 ? coolFor + dt : 0;
+            if (!FanStill && stillFor >= 20 && warm)
+            {
+                FanStill = true;
+                Log.Event(this, "gpu fan still (" + (s.GpuFan == 0 ? "off" : "not turning") + ", GPU " + gpu30.ToString("0")
+                    + "°): no Turbo, GPU limits " + s.StillStepDownGpu.ToString("0") + "/" + s.StillEmergencyGpu.ToString("0"));
+            }
+            else if (FanStill && (turningFor >= 10 || coolFor >= 60))
+            {
+                FanStill = false;
+                Log.Event(this, turningFor >= 10 ? "gpu fan turning: usual limits" : "gpu cool: usual limits");
+            }
+            if (turningFor >= 10) toldWontStart = false;
+
+            // A fan that should turn and does not: said once, until it turns again.
+            wontStartFor = FanStill && s.GpuFan != 0 && gpu30 >= 70 ? wontStartFor + dt : 0;
+            if (wontStartFor >= 60 && !toldWontStart)
+            {
+                toldWontStart = true;
+                Say("The GPU fan does not start: GPU " + gpu30.ToString("0") + "°, fan 0 rpm"
+                    + (s.GpuFan > 0 ? " though held at " + s.GpuFan + " %" : " on Auto")
+                    + ". I keep the GPU under the lower limits (no Turbo, Silent from " + s.StillStepDownGpu.ToString("0")
+                    + "°) until it turns.");
+            }
+
+            // Still too hot with nothing left to lower: the laptop may cut its power. Said once per hot spell.
+            bool nothingLeft = Current == Level.Silent && (!SlowOn || Slow == GpuSlow.Slowest);
+            hotStillFor = FanStill && nothingLeft && gpu8 >= s.StillEmergencyGpu ? hotStillFor + dt : 0;
+            if (hotStillFor >= 60 && !toldHot)
+            {
+                toldHot = true;
+                Say("GPU " + gpu8.ToString("0") + "° with its fan still, already in Silent"
+                    + (SlowOn ? " at the slowest clock" : " (the GPU slowdown is not allowed yet)")
+                    + ". The PC may switch itself off: pause the GPU job, or let the fan run.");
+            }
+            if (!FanStill || gpu30 <= s.StillCalmGpu) toldHot = false;
+        }
+
+        void Say(string text)
+        {
+            alerts.Enqueue(text);
+            Log.Event(this, "bead: " + text);
+        }
+
         /// <summary>The GPU clock step wanted now: 0 full speed, up to GpuSlow.Slowest.</summary>
         public int Slow { get; private set; }
         /// <summary>Windows confirmed the step, so it can be shown as a fact.</summary>
@@ -202,21 +270,24 @@ namespace ThermalGuard
             sinceSlow += dt;
             ApplyFan();
             KeepSlow();
+            WatchFan(dt);
 
             Level top = Top;
-            if (gpu8 >= s.EmergencyGpu && Current != Level.Silent)
+            bool stillCaps = FanStill && top > Level.Performance;
+            if (stillCaps) top = Level.Performance;
+            if (gpu8 >= EmergencyGpu && Current != Level.Silent)
             {
-                Switch(Level.Silent, "GPU " + gpu8.ToString("0") + "°, emergency", true);
+                Switch(Level.Silent, "GPU " + gpu8.ToString("0") + "°, emergency" + (FanStill ? ", fan still" : ""), true);
                 return;
             }
-            if (gpu8 >= s.EmergencyGpu && SlowOn && Slow < GpuSlow.Slowest)
+            if (gpu8 >= EmergencyGpu && SlowOn && Slow < GpuSlow.Slowest)
             {
-                SetSlow(GpuSlow.Slowest, "GPU " + gpu8.ToString("0") + "°, emergency", true);
+                SetSlow(GpuSlow.Slowest, "GPU " + gpu8.ToString("0") + "°, emergency" + (FanStill ? ", fan still" : ""), true);
                 return;
             }
             if (Current > top)
             {
-                Switch(top, OnBattery ? "on battery" : "max lowered", false);
+                Switch(top, OnBattery ? "on battery" : stillCaps ? "GPU fan still" : "max lowered", false);
                 return;
             }
             if (Current == Level.Turbo && BudgetUsed >= BudgetSeconds)
@@ -224,7 +295,7 @@ namespace ThermalGuard
                 Switch(Level.Performance, "Turbo ran hot " + s.BudgetMinutes.ToString("0") + " min", true);
                 return;
             }
-            bool gpuHigh = gpu30 >= s.StepDownGpu;
+            bool gpuHigh = gpu30 >= StepDownGpu;
             bool cpuHigh = Current != Level.Turbo && cpu60 >= s.StepDownCpu;
             if ((gpuHigh || cpuHigh) && Current > Level.Silent)
             {
@@ -238,13 +309,13 @@ namespace ThermalGuard
                 SetSlow(Slow + 1, "GPU " + gpu30.ToString("0") + "°", true);
                 return;
             }
-            gpuCalm = gpu30 <= s.CalmGpu ? gpuCalm + dt : 0;
+            gpuCalm = gpu30 <= CalmGpu ? gpuCalm + dt : 0;
             if (Slow > 0 && gpuCalm >= s.CalmSeconds && sinceDown >= s.StepUpDelaySeconds)
             {
                 SetSlow(Slow - 1, "cool again", false);
                 return;
             }
-            bool calmNow = cpu60 <= s.CalmCpu && gpu30 <= s.CalmGpu;
+            bool calmNow = cpu60 <= s.CalmCpu && gpu30 <= CalmGpu;
             calm = calmNow ? calm + dt : 0;
             if (Slow == 0 && Current < top && calm >= s.CalmSeconds && sinceDown >= s.StepUpDelaySeconds)
             {

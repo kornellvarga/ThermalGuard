@@ -21,6 +21,8 @@ namespace ThermalGuard
             public readonly FakeSlow Slow;
             public Run Slowdown(bool on) { s.GpuSlowdown = on; return this; }
             public Run Fan(int percent) { s.GpuFan = percent; return this; }
+            /// <summary>What the GPU fan reads from now on, in rpm (0 = still).</summary>
+            public Run Rpm(int rpm) { G.FanGpu = rpm; return this; }
 
             public Run(Level start, Level max = Level.Turbo, bool afterCut = false, FakeSlow slow = null)
             {
@@ -304,6 +306,42 @@ namespace ThermalGuard
             int sent = r.Slow.Sent.Count;
             r.G.Reassert();
             Check("Slowdown: sent again after sleep or a power change", r.Slow.Sent.Count == sent + 1 && r.Slow.Sent[sent] == GpuSlow.Slowest, r);
+
+            // 8d. The GPU fan still while the GPU is warm: switched off, or a fan that does not start. The laptop cut its
+            // own power three times like this (7 Dec, 11 Dec twice): no Turbo, lower GPU limits, a word on the Bead.
+            r = new Run(Level.Turbo).Rpm(0).Hold(60, 90, 66);
+            Check("Fan still, GPU warm: Turbo drops to Performance", r.G.Current == Level.Performance && r.G.FanStill
+                && r.Switches.Count == 1 && r.Switches[0].Contains("GPU fan still") && Near(r.Switches[0], 0.33, 0.05), r);
+            r = new Run(Level.Turbo).Rpm(0).Hold(10, 90, 66);
+            Check("Fan still for 10 s: nothing yet", r.G.Current == Level.Turbo && !r.G.FanStill, r);
+            r = new Run(Level.Turbo).Rpm(0).Hold(5 * 60, 90, 50);
+            Check("Fan still, GPU cool (the fan rests by design): Turbo stays", r.G.Current == Level.Turbo && !r.G.FanStill, r);
+            r = new Run(Level.Performance).Rpm(0).Hold(3 * 60, 90, 76);
+            Check("Fan still: GPU 76 steps down to Silent", r.G.Current == Level.Silent && r.Switches.Count == 1, r);
+            r = new Run(Level.Performance).Rpm(3000).Hold(3 * 60, 90, 76);
+            Check("Fan turning: GPU 76 keeps Performance", r.G.Current == Level.Performance && r.Switches.Count == 0, r);
+            r = new Run(Level.Performance).Rpm(0).Hold(30, 90, 66).Hold(10, 90, 95);
+            Check("Fan still: a GPU spike is an emergency from 80", r.G.Current == Level.Silent
+                && r.Switches.Count == 1 && r.Switches[0].Contains("emergency"), r);
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow()).Rpm(0).Hold(3 * 60, 90, 76);
+            Check("Fan still: GPU 76 in Silent slows the clock", r.G.Slow > 0, r);
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow()).Rpm(3000).Hold(3 * 60, 90, 76);
+            Check("Fan turning: GPU 76 in Silent stays at full speed", r.G.Slow == 0, r);
+            r = new Run(Level.Silent).Rpm(0).Hold(5 * 60, 85, 66);
+            bool stillThen = r.G.FanStill;
+            r.Rpm(2500).Hold(30, 85, 66);
+            Check("Fan turning again: the usual limits", stillThen && !r.G.FanStill, r);
+            r = new Run(Level.Silent, Level.Performance, false, new FakeSlow { Yes = false }).Fan(0).Rpm(0).Hold(3 * 60, 92, 84);
+            string hot1 = r.G.TakeAlert(), hot2 = r.G.TakeAlert();
+            r.Hold(10 * 60, 92, 84);
+            Check("Fan still, GPU 84 in Silent, no slowdown: one word on the Bead, once", hot1 != null
+                && hot1.Contains("switch itself off") && hot2 == null && r.G.TakeAlert() == null, r);
+            r = new Run(Level.Performance).Fan(-1).Rpm(0).Hold(3 * 60, 85, 74);
+            string start1 = r.G.TakeAlert();
+            Check("Fan on Auto that does not start: says so once", start1 != null && start1.Contains("does not start")
+                && r.G.TakeAlert() == null, r);
+            r = new Run(Level.Performance).Fan(0).Rpm(0).Hold(3 * 60, 85, 74);
+            Check("Fan switched off on purpose: no 'does not start'", r.G.TakeAlert() == null && r.G.FanStill, r);
 
             // 9. Sleeping GPU (reads 0) never blocks Turbo.
             r = new Run(Level.Silent).Hold(5 * 60, 80, 0);
